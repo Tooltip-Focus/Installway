@@ -506,6 +506,7 @@ pub(super) unsafe fn on_cancel(hwnd: HWND) {
                     state.borrow().cancel.store(true, Ordering::Relaxed);
                 }
             });
+            common::elevation::cancel_worker();
         }
         _ => {}
     }

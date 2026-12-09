@@ -195,4 +195,5 @@ pub(super) fn request_cancel() {
     {
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    common::elevation::cancel_worker();
 }
