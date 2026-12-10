@@ -6,8 +6,8 @@
 //! manifest, [`crate::embed`] for the PE resources, [`crate::toolchain`] for
 //! cargo builds).
 
-use crate::args::{PackArgs, ResolvedPlugin, parse_assocs};
 use crate::banner::Banners;
+use crate::config::{PackArgs, ResolvedPlugin, parse_assocs};
 use crate::embed::{self, EmbedSpec};
 use crate::icon::ExeIcons;
 use crate::keys::{
@@ -80,7 +80,17 @@ pub fn run(args: &PackArgs) -> Result<()> {
 
     let licenses = load_licenses(args)?;
     let banners = Banners::read(args.banner.as_deref(), args.banner_dark.as_deref())?;
-    let associations = parse_assocs(&args.assoc, &args.product_id)?;
+    let associations = parse_assocs(&args.assoc)?;
+    for a in &associations {
+        println!(
+            "Association: {} -> {} ({}) icon {},{}",
+            a.ext,
+            common::assoc::progid_for(&args.product_id, &a.ext),
+            a.description,
+            a.icon_template(),
+            a.icon_index
+        );
+    }
     let icons = extract_app_icons(args);
     check_assoc_icons(args, &associations, icons.as_ref());
 
