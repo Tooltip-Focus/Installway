@@ -15,15 +15,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, NAMED_PIPE_MODE, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, NAMED_PIPE_MODE,
+    WaitNamedPipeW,
+};
+use windows::Win32::System::Threading::{
+    CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -47,6 +54,45 @@ pub fn is_already_elevated() -> bool {
 
 pub fn pipe_name(pid: u32) -> String {
     format!(r"\\.\pipe\installway-elevation-{}", pid)
+}
+
+// ─── cancel ──────────────────────────────────────────────────────────────────
+
+/// The event a main process sets to cancel its elevated worker.
+fn cancel_event_name(main_pid: u32) -> HSTRING {
+    HSTRING::from(format!(r"Local\installway-cancel-{main_pid}"))
+}
+
+/// The worker can open the cancel event while the returned handle lives.
+fn create_cancel_event() -> Result<OwnedHandle> {
+    let name = cancel_event_name(std::process::id());
+    Ok(owned(unsafe { CreateEventW(None, true, false, &name)? }))
+}
+
+/// Asks this process's elevated worker, if one is running, to cancel.
+pub fn cancel_worker() {
+    let name = cancel_event_name(std::process::id());
+    if let Ok(event) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &name) } {
+        unsafe {
+            let _ = SetEvent(event);
+            let _ = CloseHandle(event);
+        }
+    }
+}
+
+/// Sets `cancel` once the main process at the other end of `pipe` calls
+/// [`cancel_worker`].
+pub fn watch_cancel(pipe: &std::fs::File, cancel: Arc<AtomicBool>) -> Result<()> {
+    let mut main_pid = 0;
+    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut main_pid)? };
+    let name = cancel_event_name(main_pid);
+    let event = owned(unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &name)? });
+    std::thread::spawn(move || {
+        // Returns only once the event is set: the handle is ours and valid.
+        unsafe { WaitForSingleObject(HANDLE(event.as_raw_handle()), INFINITE) };
+        cancel.store(true, Ordering::Relaxed);
+    });
+    Ok(())
 }
 
 // ─── wire protocol ───────────────────────────────────────────────────────────
@@ -114,8 +160,8 @@ pub fn run_elevated_relay<C: Serialize>(
     command: Option<&C>,
     mut on_progress: impl FnMut(u64, u64, &str),
 ) -> Result<()> {
-    use windows::Win32::Foundation::CloseHandle;
-
+    // Kept open until the worker is done, so `cancel_worker` can reach it.
+    let _cancel_event = create_cancel_event()?;
     let name = pipe_name(std::process::id());
     let pipe_handle = create_pipe_server(&name)?;
 
@@ -210,8 +256,12 @@ pub fn connect_pipe_client(name: &str) -> Result<windows::Win32::Foundation::HAN
 /// The handle must be valid, open, and owned by the caller. Ownership
 /// transfers to the returned `File`; the handle is closed on drop.
 pub fn open_pipe_handle(handle: windows::Win32::Foundation::HANDLE) -> std::fs::File {
-    let owned = unsafe { OwnedHandle::from_raw_handle(handle.0) };
-    owned.into()
+    owned(handle).into()
+}
+
+/// Takes ownership of `handle`: it is closed on drop.
+fn owned(handle: HANDLE) -> OwnedHandle {
+    unsafe { OwnedHandle::from_raw_handle(handle.0) }
 }
 
 // ─── spawn elevated worker ────────────────────────────────────────────────────
@@ -270,4 +320,27 @@ pub fn read_line_unbuffered(file: &mut std::fs::File) -> std::io::Result<String>
 /// Wrap `file` in a `BufReader` for reading streamed events.
 pub fn event_reader(file: std::fs::File) -> BufReader<std::fs::File> {
     BufReader::new(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn cancel_worker_reaches_the_watching_worker() {
+        let name = format!(r"\\.\pipe\installway-cancel-test-{}", std::process::id());
+        let _server = open_pipe_handle(create_pipe_server(&name).unwrap());
+        let worker_end = open_pipe_handle(connect_pipe_client(&name).unwrap());
+        let _cancel_event = create_cancel_event().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        watch_cancel(&worker_end, cancel.clone()).unwrap();
+
+        cancel_worker();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !cancel.load(Ordering::Relaxed) {
+            assert!(Instant::now() < deadline, "the worker never saw the cancel");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }

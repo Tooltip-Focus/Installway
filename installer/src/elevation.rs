@@ -15,6 +15,10 @@ use std::sync::{Arc, Mutex};
 pub fn run_as_worker(pipe_name: &str) -> Result<()> {
     let handle = common::elevation::connect_pipe_client(pipe_name)?;
     let mut pipe = common::elevation::open_pipe_handle(handle);
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Err(e) = common::elevation::watch_cancel(&pipe, cancel.clone()) {
+        common::log::warn(format!("cancel unavailable: {e:#}"));
+    }
 
     // Resolved in `main::run` from the `--lang` the parent forwarded.
     let translator = common::i18n::Translator::for_lang(common::i18n::current_lang());
@@ -62,7 +66,6 @@ pub fn run_as_worker(pipe_name: &str) -> Result<()> {
         })
     };
 
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ctx = crate::extract::InstallCtx {
         install_dir: cmd.install_dir.clone(),
         payload: &loaded.payload,

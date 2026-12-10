@@ -924,6 +924,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         state.borrow().cancel.store(true, Ordering::Relaxed);
                     }
                 });
+                common::elevation::cancel_worker();
                 helpers::set_dlg_text(hwnd, ID_STATUS, &tr().get("install.cancelling"));
                 return LRESULT(0);
             }
