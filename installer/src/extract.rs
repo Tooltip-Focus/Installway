@@ -20,6 +20,17 @@ use std::time::Instant;
 
 const FULL_PREFIX: &str = "full/";
 
+/// Read size for streaming file content (staging copy, hashing).
+const CHUNK_SIZE: usize = 1024 * 1024;
+
+/// The error the staging and commit loops stop with once a cancel is requested.
+fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        bail!("cancelled by user");
+    }
+    Ok(())
+}
+
 /// The install dir is not writable due to OS permissions; elevation may help.
 #[derive(Debug)]
 pub struct PermissionDeniedError;
@@ -270,7 +281,7 @@ where
 /// each worker has its own archive view over the shared mmap slice (one index
 /// parse per core, not per file).
 fn stage_all(ctx: &InstallCtx<'_>, temp: &TempAreas, total_bytes: u64) -> Result<Vec<String>> {
-    let done = Arc::new(AtomicU64::new(0));
+    let done = AtomicU64::new(0);
 
     // Sorted by name: files of equal size start in that order, and results
     // (hence the first error reported) come back in it.
@@ -283,35 +294,36 @@ fn stage_all(ctx: &InstallCtx<'_>, temp: &TempAreas, total_bytes: u64) -> Result
         |&(_, entry)| entry.size,
         || PayloadArchive::open(ctx.archive_bytes),
         |archive, &(rel, entry)| -> Result<Option<String>> {
-            if ctx.cancel.load(Ordering::Relaxed) {
-                bail!("cancelled by user");
-            }
+            check_cancel(&ctx.cancel)?;
 
             safe_rel(rel).inspect_err(|e| {
                 common::log::error(format!("rejected path: {e:#}"));
             })?;
 
             let dest = long_path(&ctx.install_dir.join(rel));
-            (ctx.on_progress)(done.load(Ordering::Relaxed), total_bytes, rel);
+            // Counts `n` more bytes done and shows `rel` as the file in progress.
+            let advance = |n: u64| {
+                let now = done.fetch_add(n, Ordering::Relaxed) + n;
+                (ctx.on_progress)(now, total_bytes, rel);
+            };
+            advance(0);
 
-            // Hash-skip if already correct (disabled in force_reinstall).
+            // Hash-skip if already correct (disabled in force_reinstall). A
+            // cancel cutting the hash short falls through to `stage_file`,
+            // which stops on it before writing anything.
             if dest.exists()
                 && !ctx.payload.force_reinstall
-                && let Ok(h) = hash_file(&dest)
+                && let Ok(h) = hash_file(&dest, &ctx.cancel)
                 && h == entry.hash
             {
                 common::log::info(format!("skip (hash match): {}", rel));
-                done.fetch_add(entry.size, Ordering::Relaxed);
-                (ctx.on_progress)(done.load(Ordering::Relaxed), total_bytes, rel);
+                advance(entry.size);
                 return Ok(None);
             }
 
             let archive = archive.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
             let staged_path = temp.staged.join(staged_name(rel));
-            stage_file(archive, ctx.payload.kind, rel, entry, &dest, &staged_path)?;
-
-            done.fetch_add(entry.size, Ordering::Relaxed);
-            (ctx.on_progress)(done.load(Ordering::Relaxed), total_bytes, rel);
+            stage_file(ctx, archive, rel, entry, &dest, &staged_path, &advance)?;
             Ok(Some(rel.clone()))
         },
     );
@@ -396,15 +408,11 @@ fn commit_and_validate(
 ) -> Result<()> {
     let commit_result = (|| -> Result<()> {
         for rel in to_commit {
-            if ctx.cancel.load(Ordering::Relaxed) {
-                bail!("cancelled by user");
-            }
+            check_cancel(&ctx.cancel)?;
             commit_one(&ctx.install_dir, &temp.staged, &temp.backup, rel)?;
         }
         for rel in deleted {
-            if ctx.cancel.load(Ordering::Relaxed) {
-                bail!("cancelled by user");
-            }
+            check_cancel(&ctx.cancel)?;
             backup_then_remove(&ctx.install_dir, &temp.backup, rel)?;
         }
         Ok(())
@@ -485,16 +493,7 @@ fn validate_and_repair(
                 total_bytes,
                 &ctx.translator.get("install.progress_repairing"),
             );
-            let repair = repair_invalid_files(
-                ctx.archive_bytes,
-                ctx.payload.kind,
-                manifest,
-                &temp.staged,
-                &temp.backup,
-                &ctx.install_dir,
-                &invalid,
-            );
-            if let Err(e) = repair {
+            if let Err(e) = repair_invalid_files(ctx, temp, &invalid) {
                 common::log::error(format!("repair attempt {} failed: {e:#}", attempt));
                 break;
             }
@@ -709,18 +708,23 @@ fn is_absent(path: &Path) -> bool {
 /// `old` is normally the live install target (staging), but the repair path
 /// passes the *backup* copy of the previous version instead - both are valid
 /// patch inputs, since the patch was diffed against that previous version.
+///
+/// `on_chunk` receives the byte count of each chunk copied; a patch, applied in
+/// one go, reports the whole file once it is verified. Stops on a cancel.
 fn stage_file(
+    ctx: &InstallCtx<'_>,
     archive: &PayloadArchive<'_>,
-    kind: PayloadKind,
     rel: &str,
     entry: &common::model::file_entry::FileEntry,
     old: &Path,
     staged_path: &Path,
+    on_chunk: &dyn Fn(u64),
 ) -> Result<()> {
+    check_cancel(&ctx.cancel)?;
     // Deep install dir + hash names can exceed MAX_PATH.
     let staged_path = &long_path(staged_path);
     // Patch path: apply hdiff(old, patch) → staged_path.
-    if kind == PayloadKind::Patch
+    if ctx.payload.kind == PayloadKind::Patch
         && let Some(patch_info) = &entry.patch
         && old.exists()
     {
@@ -733,8 +737,9 @@ fn stage_file(
             if fs::write(&patch_tmp, &patch_bytes).is_ok() {
                 let ok = run_hdiff(old, &patch_tmp, staged_path);
                 let _ = fs::remove_file(&patch_tmp);
-                if ok && hash_file(staged_path).ok().as_deref() == Some(&entry.hash) {
+                if ok && hash_file(staged_path, &ctx.cancel).ok().as_deref() == Some(&entry.hash) {
                     common::log::info(format!("staged (patch): {}", rel));
+                    on_chunk(entry.size);
                     return Ok(());
                 }
                 common::log::warn(format!("patch unusable, falling back to full: {}", rel));
@@ -743,26 +748,24 @@ fn stage_file(
         }
     }
 
-    // Full file from the archive, streamed in ~1 MB chunks and hashed inline.
+    // Full file from the archive, streamed and hashed inline. A cancel leaves the
+    // partial file for the caller's staging cleanup.
     let entry_name = format!("{}{}", FULL_PREFIX, rel);
-    let mut entry_rdr = archive.entry(&entry_name)?;
+    let entry_rdr = archive.entry(&entry_name)?;
     let mut out = File::create(staged_path)
         .map_err(|e| anyhow::anyhow!("{}", io_msg("creating", staged_path, &e)))?;
-    let mut hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; 1024 * 1024];
-    loop {
-        let n = entry_rdr
-            .read(&mut buf)
-            .with_context(|| format!("read {} from embedded archive", entry_name))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        out.write_all(&buf[..n])
-            .map_err(|e| anyhow::anyhow!("{}", io_msg("writing", staged_path, &e)))?;
-    }
+    let actual = hash_chunks(
+        entry_rdr,
+        &ctx.cancel,
+        |e| anyhow::Error::new(e).context(format!("read {entry_name} from embedded archive")),
+        |chunk| {
+            out.write_all(chunk)
+                .map_err(|e| anyhow::anyhow!("{}", io_msg("writing", staged_path, &e)))?;
+            on_chunk(chunk.len() as u64);
+            Ok(())
+        },
+    )?;
     drop(out);
-    let actual = hasher.finalize().to_hex().to_string();
     if actual != entry.hash {
         common::log::error(format!(
             "archive vs manifest hash mismatch: {} (archive={} manifest={})",
@@ -921,22 +924,39 @@ fn run_hdiff(old: &Path, patch: &Path, out: &Path) -> bool {
     p.apply()
 }
 
-fn hash_file(path: &Path) -> Result<String> {
+/// BLAKE3 of the file at `path`; stops on a cancel.
+fn hash_file(path: &Path, cancel: &AtomicBool) -> Result<String> {
     // Streaming read, not mmap: a flaky-disk fault must surface as a normal
     // `io::Error`, not an uncatchable in-page exception.
-    let mut f = File::open(path).map_err(|e| anyhow::anyhow!("{}", io_msg("opening", path, &e)))?;
+    let f = File::open(path).map_err(|e| anyhow::anyhow!("{}", io_msg("opening", path, &e)))?;
+    hash_chunks(
+        f,
+        cancel,
+        |e| anyhow::anyhow!("{}", io_msg("reading", path, &e)),
+        |_| Ok(()),
+    )
+}
+
+/// Reads `reader` to its end in `CHUNK_SIZE` pieces, handing each to `sink`,
+/// and returns the BLAKE3 of it all. Checks `cancel` before every read, so a
+/// large file never holds off a cancel until it is fully read.
+fn hash_chunks(
+    mut reader: impl Read,
+    cancel: &AtomicBool,
+    read_error: impl Fn(std::io::Error) -> anyhow::Error,
+    mut sink: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<String> {
     let mut hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; 1024 * 1024];
+    let mut buf = vec![0u8; CHUNK_SIZE];
     loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|e| anyhow::anyhow!("{}", io_msg("reading", path, &e)))?;
+        check_cancel(cancel)?;
+        let n = reader.read(&mut buf).map_err(&read_error)?;
         if n == 0 {
-            break;
+            return Ok(hasher.finalize().to_hex().to_string());
         }
         hasher.update(&buf[..n]);
+        sink(&buf[..n])?;
     }
-    Ok(hasher.finalize().to_hex().to_string())
 }
 
 // ---- Two-phase commit primitives --------------------------------------
@@ -1449,36 +1469,29 @@ const REPAIR_ATTEMPTS: usize = 2;
 /// Re-stage each invalid file from the payload and move it back into place,
 /// leaving the backups intact so rollback stays possible. Patch entries are
 /// re-applied against the backed-up previous version; full/new files come from
-/// `full/<rel>` in the archive.
-fn repair_invalid_files(
-    archive_bytes: &[u8],
-    kind: PayloadKind,
-    manifest: &Manifest,
-    staged_dir: &Path,
-    backup_dir: &Path,
-    install_dir: &Path,
-    invalid: &[String],
-) -> Result<()> {
+/// `full/<rel>` in the archive. Stops on a cancel, like staging.
+fn repair_invalid_files(ctx: &InstallCtx<'_>, temp: &TempAreas, invalid: &[String]) -> Result<()> {
     invalid
         .par_iter()
         .map_init(
-            || PayloadArchive::open(archive_bytes),
+            || PayloadArchive::open(ctx.archive_bytes),
             |archive, rel| -> Result<()> {
-                let Some(entry) = manifest.files.get(rel) else {
+                let Some(entry) = ctx.payload.manifest.files.get(rel) else {
                     return Ok(());
                 };
                 let archive = archive.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
 
                 // Patch input = the backup from commit time. Absent for new
                 // files, which ship in full and fall through to the archive.
-                let old = long_path(&backup_dir.join(staged_name(rel)));
-                let staged_path = staged_dir.join(staged_name(rel));
+                let old = long_path(&temp.backup.join(staged_name(rel)));
+                let staged_path = temp.staged.join(staged_name(rel));
                 let _ = fs::remove_file(&staged_path);
-                stage_file(archive, kind, rel, entry, &old, &staged_path)
+                // The repair shows "Repairing...", not per-file progress.
+                stage_file(ctx, archive, rel, entry, &old, &staged_path, &|_| {})
                     .with_context(|| format!("re-stage {} for repair", rel))?;
 
                 // Overwrite the corrupt file; backup left intact for rollback.
-                let dest = long_path(&install_dir.join(rel));
+                let dest = long_path(&ctx.install_dir.join(rel));
                 let staged = long_path(&staged_path);
                 move_retry(&staged, &dest).with_context(|| format!("repair-install {}", rel))?;
                 common::log::info(format!("repaired {}", rel));
@@ -1518,7 +1531,7 @@ pub fn verify_install(data_dir: &Path) -> Result<()> {
             missing += 1;
             continue;
         }
-        match hash_file(&path) {
+        match hash_file(&path, &AtomicBool::new(false)) {
             Ok(h) if h == entry.hash => ok += 1,
             Ok(_) => {
                 println!("CORRUPT  {}", rel);
@@ -1777,59 +1790,22 @@ mod tests {
     fn repair_rewrites_invalid_file_from_payload() {
         let base = tempfile::tempdir().unwrap();
         let app = base.path().join("app");
-        let temp = app.join(".installer_tmp");
-        let staged = temp.join("staged");
-        let backup = temp.join("backup");
-        fs::create_dir_all(&staged).unwrap();
-        fs::create_dir_all(&backup).unwrap();
+        let good: &[u8] = b"GOOD-CONTENT";
+        let files: &[(&str, &[u8])] = &[("foo.txt", good)];
+        let payload = full_payload(files);
+        let payload_bytes = payload_with(files);
+        let ctx = ctx_for(&app, &payload, &payload_bytes);
+        let temp = TempAreas::prepare(&app).unwrap();
 
-        let good = b"GOOD-CONTENT";
-        let payload_bytes = payload_with(&[("foo.txt", good)]);
-
-        // Committed file landed corrupt; manifest expects the good hash.
+        // Committed file landed corrupt; manifest expects the good content.
         fs::write(app.join("foo.txt"), b"CORRUPTED").unwrap();
-        let mut files = std::collections::HashMap::new();
-        files.insert(
-            "foo.txt".to_string(),
-            common::model::file_entry::FileEntry {
-                hash: bytes_hash(good),
-                size: good.len() as u64,
-                patch: None,
-                feature: None,
-            },
-        );
-        let manifest = Manifest {
-            version: "1".into(),
-            exe: None,
-            files,
-            deleted_files: Vec::new(),
-            full_size: good.len() as u64,
-            total_patch_size: 0,
-            features: Vec::new(),
-            default_features: Vec::new(),
-            feature_mode: Default::default(),
-        };
-
-        let no_cancel = AtomicBool::new(false);
-        let invalid =
-            invalid_committed_files(&app, &manifest, &["foo.txt".to_string()], &no_cancel);
+        let manifest = &payload.manifest;
+        let invalid = invalid_committed_files(&app, manifest, &["foo.txt".into()], &ctx.cancel);
         assert_eq!(invalid, vec!["foo.txt".to_string()]);
 
-        repair_invalid_files(
-            &payload_bytes,
-            PayloadKind::Full,
-            &manifest,
-            &staged,
-            &backup,
-            &app,
-            &invalid,
-        )
-        .unwrap();
+        repair_invalid_files(&ctx, &temp, &invalid).unwrap();
 
-        assert!(
-            invalid_committed_files(&app, &manifest, &["foo.txt".to_string()], &no_cancel)
-                .is_empty()
-        );
+        assert!(invalid_committed_files(&app, manifest, &invalid, &ctx.cancel).is_empty());
         assert_eq!(fs::read(app.join("foo.txt")).unwrap(), good);
     }
 
@@ -2027,6 +2003,33 @@ mod tests {
         }
     }
 
+    /// A Full payload of one file, `big.bin`, spanning three read chunks.
+    fn big_file_payload() -> (InstallerPayload, Vec<u8>) {
+        let big = vec![7u8; 3 * CHUNK_SIZE];
+        let files: &[(&str, &[u8])] = &[("big.bin", &big)];
+        (full_payload(files), payload_with(files))
+    }
+
+    /// A per-user, headless, English context that is never cancelled and
+    /// reports nowhere; tests override the fields they exercise.
+    fn ctx_for<'a>(
+        dir: &Path,
+        payload: &'a InstallerPayload,
+        payload_bytes: &'a [u8],
+    ) -> InstallCtx<'a> {
+        InstallCtx {
+            install_dir: dir.to_path_buf(),
+            payload,
+            archive_bytes: payload_bytes,
+            cancel: Arc::new(AtomicBool::new(false)),
+            on_progress: Arc::new(|_, _, _: &str| {}),
+            plugin_inputs: Default::default(),
+            requires_admin: false,
+            hwnd_parent: 0,
+            translator: common::i18n::Translator::for_lang("en"),
+        }
+    }
+
     fn run_install(
         dir: &Path,
         payload: &InstallerPayload,
@@ -2035,15 +2038,9 @@ mod tests {
         on_progress: common::ProgressFn,
     ) -> Result<Installed> {
         install(&InstallCtx {
-            install_dir: dir.to_path_buf(),
-            payload,
-            archive_bytes: payload_bytes,
             cancel,
             on_progress,
-            plugin_inputs: Default::default(),
-            requires_admin: false,
-            hwnd_parent: 0,
-            translator: common::i18n::Translator::for_lang("en"),
+            ..ctx_for(dir, payload, payload_bytes)
         })
     }
 
@@ -2193,17 +2190,7 @@ mod tests {
         payload.purge_unknown_files = true;
         payload.manifest.deleted_files = vec!["old.txt".into()];
 
-        let plan = plan_deletions(&InstallCtx {
-            install_dir: app.clone(),
-            payload: &payload,
-            archive_bytes: &payload_with(files),
-            cancel: Arc::new(AtomicBool::new(false)),
-            on_progress: progress_recorder().1,
-            plugin_inputs: Default::default(),
-            requires_admin: false,
-            hwnd_parent: 0,
-            translator: common::i18n::Translator::for_lang("en"),
-        });
+        let plan = plan_deletions(&ctx_for(&app, &payload, &payload_with(files)));
 
         // Manifest deletion first, then the orphan - and "old.txt" only once.
         assert_eq!(plan, vec!["old.txt".to_string(), "stray.txt".to_string()]);
@@ -2225,17 +2212,7 @@ mod tests {
         let mut payload = full_payload(files);
         payload.purge_unknown_files = true;
 
-        let plan = plan_deletions(&InstallCtx {
-            install_dir: app.clone(),
-            payload: &payload,
-            archive_bytes: &payload_with(files),
-            cancel: Arc::new(AtomicBool::new(false)),
-            on_progress: progress_recorder().1,
-            plugin_inputs: Default::default(),
-            requires_admin: false,
-            hwnd_parent: 0,
-            translator: common::i18n::Translator::for_lang("en"),
-        });
+        let plan = plan_deletions(&ctx_for(&app, &payload, &payload_with(files)));
 
         assert!(
             plan.contains(&".installer_tmp_data.bin".to_string()),
@@ -2347,7 +2324,7 @@ mod tests {
         assert!(err.to_string().contains("no version"), "{err}");
     }
 
-    // Cancelling once staging is underway (tripped from the progress callback)
+    // Cancelling once the commit has begun (tripped from the progress callback)
     // aborts in the commit loop: the error is "cancelled by user" wrapped in the
     // rollback context, the previous file content survives, and temp is cleared.
     #[test]
@@ -2361,12 +2338,14 @@ mod tests {
         let payload = full_payload(files);
         let payload_bytes = payload_with(files);
 
-        // One manifest entry, so tripping the flag on the first progress tick
-        // lands deterministically in the commit loop's cancel check.
+        // The commit opens with the "Finalizing..." tick, so tripping the flag
+        // there lands deterministically in the commit loop's cancel check.
         let cancel = Arc::new(AtomicBool::new(false));
         let trip = cancel.clone();
-        let prog: common::ProgressFn = Arc::new(move |_, _, _: &str| {
-            trip.store(true, Ordering::Relaxed);
+        let prog: common::ProgressFn = Arc::new(move |_, _, name: &str| {
+            if name == "Finalizing..." {
+                trip.store(true, Ordering::Relaxed);
+            }
         });
 
         let err = expect_err(run_install(&app, &payload, &payload_bytes, cancel, prog));
@@ -2379,6 +2358,64 @@ mod tests {
         );
         assert_eq!(fs::read(app.join("a.txt")).unwrap(), b"OLD");
         assert!(!app.join(".installer_tmp").exists());
+    }
+
+    // A cancel raised while a large file is being staged stops it before the
+    // file is finished: nothing was committed, so the error carries no rollback,
+    // the live file keeps its content, and temp is cleared.
+    #[test]
+    fn install_cancelled_mid_file_stops_staging() {
+        let d = tempfile::tempdir().unwrap();
+        let app = d.path().join("app");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("big.bin"), b"OLD").unwrap();
+        let (payload, payload_bytes) = big_file_payload();
+
+        // Progress only passes zero bytes once big.bin's first chunk is copied.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let trip = cancel.clone();
+        let prog: common::ProgressFn = Arc::new(move |done, _, _: &str| {
+            if done > 0 {
+                trip.store(true, Ordering::Relaxed);
+            }
+        });
+
+        let err = expect_err(run_install(&app, &payload, &payload_bytes, cancel, prog));
+
+        let text = format!("{err:#}");
+        assert!(text.contains("cancelled by user"), "{text}");
+        assert!(!text.contains("rolled back"), "{text}");
+        assert_eq!(fs::read(app.join("big.bin")).unwrap(), b"OLD");
+        assert!(!app.join(".installer_tmp").exists());
+    }
+
+    // A multi-chunk file moves the progress bar while it is staged, not only
+    // once it is complete, and the run still ends on exactly the total.
+    #[test]
+    fn install_reports_progress_within_a_large_file() {
+        let d = tempfile::tempdir().unwrap();
+        let app = d.path().join("app");
+        let (payload, payload_bytes) = big_file_payload();
+
+        let (log, prog) = progress_recorder();
+        let lock = run_install(
+            &app,
+            &payload,
+            &payload_bytes,
+            Arc::new(AtomicBool::new(false)),
+            prog,
+        )
+        .unwrap();
+        drop(lock);
+
+        let size = payload.manifest.full_size;
+        let log = log.lock().unwrap();
+        let partial = log
+            .iter()
+            .filter(|(done, _, name)| name == "big.bin" && *done > 0 && *done < size)
+            .count();
+        assert!(partial >= 2, "expected mid-file progress, got {log:?}");
+        assert_eq!(log.last().unwrap(), &(size, size, "Done".to_string()));
     }
 
     // The per-install-dir lock is single-instance: a second concurrent install
