@@ -11,12 +11,13 @@ use common::model::payload_kind::PayloadKind;
 use common::model::plugin_ctx::PluginContext;
 use hdiffpatch_rs::patchers::HDiff;
 use rayon::prelude::*;
+use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const FULL_PREFIX: &str = "full/";
 
@@ -29,6 +30,29 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
         bail!("cancelled by user");
     }
     Ok(())
+}
+
+/// A file open, close or move this slow was most likely held by an antivirus.
+const SLOW_FILE_CALL: Duration = Duration::from_secs(5);
+
+/// Runs `call` and logs a warning if it takes `SLOW_FILE_CALL` or more.
+fn log_if_slow<T>(action: &str, target: impl Display, call: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let result = call();
+    if let Some(warning) = slow_call_warning(action, &target, started.elapsed()) {
+        common::log::warn(warning);
+    }
+    result
+}
+
+/// The warning for a call that took `elapsed`, or `None` if it was not slow.
+fn slow_call_warning(action: &str, target: &dyn Display, elapsed: Duration) -> Option<String> {
+    (elapsed >= SLOW_FILE_CALL).then(|| {
+        format!(
+            "slow {action} of {target}: {:.1}s, likely an antivirus scan",
+            elapsed.as_secs_f64()
+        )
+    })
 }
 
 /// The install dir is not writable due to OS permissions; elevation may help.
@@ -765,7 +789,8 @@ fn stage_file(
             Ok(())
         },
     )?;
-    drop(out);
+    // The antivirus scans a new file when it is closed.
+    log_if_slow("close", rel, || drop(out));
     if actual != entry.hash {
         common::log::error(format!(
             "archive vs manifest hash mismatch: {} (archive={} manifest={})",
@@ -928,7 +953,8 @@ fn run_hdiff(old: &Path, patch: &Path, out: &Path) -> bool {
 fn hash_file(path: &Path, cancel: &AtomicBool) -> Result<String> {
     // Streaming read, not mmap: a flaky-disk fault must surface as a normal
     // `io::Error`, not an uncatchable in-page exception.
-    let f = File::open(path).map_err(|e| anyhow::anyhow!("{}", io_msg("opening", path, &e)))?;
+    let f = log_if_slow("open", path.display(), || File::open(path))
+        .map_err(|e| anyhow::anyhow!("{}", io_msg("opening", path, &e)))?;
     hash_chunks(
         f,
         cancel,
@@ -972,7 +998,12 @@ fn journal_path(temp_dir: &Path) -> PathBuf {
 
 /// Move with retry, to survive transient locks (AV/Explorer/indexer).
 fn move_retry(src: &Path, dest: &Path) -> Result<()> {
-    common::utils::rename_retry(src, dest)
+    // Log both paths: one of them is a temp file with a hash name.
+    log_if_slow(
+        "move",
+        format_args!("{} -> {}", src.display(), dest.display()),
+        || common::utils::rename_retry(src, dest),
+    )
 }
 
 /// Back up the existing file (if any) then move the staged file into place.
@@ -1711,6 +1742,17 @@ mod tests {
     fn staged_name_is_stable_and_distinct() {
         assert_eq!(staged_name("a/b.txt"), staged_name("a/b.txt"));
         assert_ne!(staged_name("a"), staged_name("b"));
+    }
+
+    // No warning below the threshold; at the threshold, the full message.
+    #[test]
+    fn slow_call_warning_starts_at_the_threshold() {
+        let quick = SLOW_FILE_CALL - Duration::from_millis(1);
+        assert_eq!(slow_call_warning("close", &"a.zip", quick), None);
+        assert_eq!(
+            slow_call_warning("close", &"a.zip", SLOW_FILE_CALL).as_deref(),
+            Some("slow close of a.zip: 5.0s, likely an antivirus scan")
+        );
     }
 
     // Power-loss recovery: a commit interrupted with a journal present must
