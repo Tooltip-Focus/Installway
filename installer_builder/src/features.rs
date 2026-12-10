@@ -5,7 +5,7 @@
 //! rides in the signed manifest, so the valid feature subsets are fixed at build
 //! time — a plugin picks among them, it can't invent files.
 
-use crate::args::ResolvedFeature;
+use crate::config::ResolvedFeature;
 use anyhow::{Result, bail};
 use common::model::manifest::Manifest;
 

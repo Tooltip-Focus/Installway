@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Gaëtan Dezeiraud, Louis Pinaud
 
-mod args;
 mod banner;
+mod cli;
+mod config;
 mod embed;
 mod features;
 mod icon;
@@ -18,11 +19,11 @@ use anyhow::Result;
 use clap::Parser;
 
 fn main() -> Result<()> {
-    let cli = args::Cli::parse();
+    let cli = cli::Cli::parse();
     match cli.command {
-        args::Command::Keygen(a) => keygen::run(&a),
-        args::Command::Pack(cli) => {
-            let cfg = args::PackArgs::resolve(*cli)?;
+        cli::Command::Keygen(a) => keygen::run(&a),
+        cli::Command::Pack(cli) => {
+            let cfg = config::PackArgs::resolve(*cli)?;
             pack::run(&cfg)
         }
     }
