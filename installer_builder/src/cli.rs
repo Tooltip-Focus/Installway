@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Gaëtan Dezeiraud, Louis Pinaud
+
+//! Raw command-line definitions (clap). Values here are unmerged; the `pack`
+//! options are merged with the TOML config in [`crate::config::PackArgs::resolve`].
+
+use clap::{Parser, Subcommand};
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+
+#[derive(Parser, Debug)]
+#[command(author, version, about = "Build installer .exe with embedded payload")]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// Generate an Ed25519 signing keypair.
+    Keygen(KeygenArgs),
+    /// Build an installer .exe with an embedded payload.
+    Pack(Box<PackCli>),
+}
+
+#[derive(clap::Args, Debug)]
+pub struct KeygenArgs {
+    /// Output directory for `priv.key` + `pub.key`.
+    #[arg(short, long)]
+    pub out: PathBuf,
+}
+
+/// Raw `pack` CLI. Every value is optional here; a `--config <file.toml>` can
+/// supply any of them, and a CLI value always wins over the file. Required
+/// fields are checked once after merging, in [`crate::config::PackArgs::resolve`].
+#[derive(clap::Args, Debug, Default)]
+pub struct PackCli {
+    /// TOML config file supplying any of the options below. CLI args override it.
+    #[arg(long, value_name = "FILE.toml")]
+    pub config: Option<PathBuf>,
+
+    /// Product display name. The human-facing name.
+    #[arg(short, long)]
+    pub product: Option<String>,
+
+    /// Registry-safe internal id, distinct from the display `--product`. Drives
+    /// the HKCU Uninstall key, association ProgIDs, the per-user data folder and
+    /// upgrade detection. Must match `^[A-Za-z][A-Za-z0-9._-]{0,49}$`; keep it
+    /// stable across versions.
+    #[arg(long)]
+    pub product_id: Option<String>,
+
+    /// Publisher / vendor name. Used for the per-user uninstall data folder
+    /// %LOCALAPPDATA%\<publisher>\Uninstall\<product> and the Add/Remove
+    /// Programs "Publisher" field.
+    #[arg(long)]
+    pub publisher: Option<String>,
+
+    /// New version string (e.g. "1.0.1").
+    #[arg(long)]
+    pub to_version: Option<String>,
+
+    /// Source dir containing the new version files.
+    #[arg(long)]
+    pub input: Option<PathBuf>,
+
+    /// Previous version dir (for patch mode).
+    #[arg(long)]
+    pub from_dir: Option<PathBuf>,
+
+    /// Previous version string (for patch mode).
+    #[arg(long)]
+    pub from_version: Option<String>,
+
+    /// Main executable path relative to product root (e.g. "app.exe").
+    #[arg(short, long)]
+    pub exe: Option<String>,
+
+    /// Optional path to a UTF-8 plain-text or CommonMark license file.
+    #[arg(long)]
+    pub license: Option<PathBuf>,
+
+    /// License translation for one UI language, format `LANG=FILE` (e.g.
+    /// `fr=EULA-fr.md`). Repeatable. Shown instead of `--license` when the
+    /// installer runs in that language. Overrides the same language from the
+    /// config file's `licenses` table.
+    #[arg(long = "license-lang", value_name = "LANG=FILE")]
+    pub license_lang: Vec<String>,
+
+    /// Optional PNG painted across the installer's header strip (replacing the
+    /// default flat gray card).
+    #[arg(long, value_name = "FILE.png")]
+    pub banner: Option<PathBuf>,
+
+    /// Optional dark-theme variant of `--banner`, shown by the WinUI wizard when
+    /// Windows runs dark. Without it, `--banner` serves both themes.
+    #[arg(long, value_name = "FILE.png")]
+    pub banner_dark: Option<PathBuf>,
+
+    /// File association, format `.ext:Description`. Repeatable. Replaces (not
+    /// merges with) any `assoc` list from the config file when given.
+    #[arg(long = "assoc", value_name = ".ext:Description")]
+    pub assoc: Vec<String>,
+
+    /// Minimum installer binary version allowed to install this payload.
+    #[arg(long)]
+    pub min_installer_version: Option<String>,
+
+    /// Dev: reinstall from scratch (skip from-version check, rewrite all files,
+    /// remove orphans).
+    #[arg(long)]
+    pub force_reinstall: bool,
+
+    /// Maximum payload compression threads. Omit to use every CPU.
+    #[arg(long, value_name = "N")]
+    pub pak_workers: Option<NonZeroU32>,
+
+    /// Remove unknown/leftover files (not in this build) on a Full install, so
+    /// an upgrade or reinstall from a full version leaves a clean directory.
+    /// Known files are still hash-skipped. Ignored for patch payloads.
+    #[arg(long)]
+    pub purge_unknown_files: bool,
+
+    /// Hide the License page in the interactive installer.
+    #[arg(long)]
+    pub skip_license: bool,
+
+    /// Hide the Choose-location page; install straight to the default path.
+    #[arg(long)]
+    pub skip_path: bool,
+
+    /// Let the setup be run with `--force-show-path-window` to show the
+    /// Choose-location page hidden by `--skip-path`. Off by default.
+    #[arg(long)]
+    pub allow_force_path_window_state: bool,
+
+    /// Non-empty-folder guard on the Choose-location page: `enforce` (block a
+    /// fresh install into any non-empty folder), `default-dir-only` (allow only
+    /// the build-time default dir to be non-empty) or `bypass` (allow any).
+    /// Default `enforce`.
+    #[arg(long, value_name = "enforce|default-dir-only|bypass")]
+    pub install_dir_restriction: Option<String>,
+
+    /// What the uninstaller removes from the install folder: `purge` (the
+    /// whole folder) or `tracked` (the tracked files, then the folders the
+    /// installer created once empty). Default `purge`.
+    #[arg(long, value_name = "purge|tracked")]
+    pub uninstall_dir_policy: Option<String>,
+
+    /// Use the compact minimal UI for upgrades. Optional.
+    #[arg(long)]
+    pub upgrade_minimal_ui: bool,
+
+    /// Show the "uninstall complete" confirmation message box at the end of an
+    /// interactive uninstall. Off by default.
+    #[arg(long)]
+    pub show_uninstall_complete: bool,
+
+    /// Behaviour of the "launch now" checkbox on the installer's final page:
+    /// `checked` (visible + ticked), `unchecked` (visible, not ticked) or
+    /// `hidden` (no checkbox). Default `checked`.
+    #[arg(long, value_name = "checked|unchecked|hidden")]
+    pub launch_option: Option<String>,
+
+    /// Default install dir the UI proposes (per-app). May contain `%VAR%` env
+    /// tokens, e.g. `%LOCALAPPDATA%\Programs\MyApp` or `C:\Games\MyApp`.
+    #[arg(long, value_name = "DIR")]
+    pub default_install_dir: Option<String>,
+
+    /// Path to the Ed25519 private key file.
+    #[arg(long)]
+    pub priv_key: Option<PathBuf>,
+
+    /// Ed25519 private key as a hex string.
+    /// Mutually exclusive with `--priv-key`.
+    #[arg(long, conflicts_with = "priv_key")]
+    pub priv_key_literal: Option<String>,
+
+    /// Path to the Ed25519 public key file. Required only in toolchain mode.
+    #[arg(long)]
+    pub pub_key: Option<PathBuf>,
+
+    /// Ed25519 public key as a hex string.
+    /// Mutually exclusive with `--pub-key`.
+    #[arg(long, conflicts_with = "pub_key")]
+    pub pub_key_literal: Option<String>,
+
+    /// Prebuilt installer stub (`installer.exe`) with the key already compiled
+    /// in. Requires `--uninstaller`; no Rust toolchain needed.
+    #[arg(long)]
+    pub installer_stub: Option<PathBuf>,
+
+    /// Prebuilt uninstaller (`uninstall.exe`), paired with `--installer-stub`.
+    #[arg(long)]
+    pub uninstaller: Option<PathBuf>,
+
+    /// Output installer .exe path.
+    #[arg(short, long)]
+    pub out: Option<PathBuf>,
+
+    /// Skip rebuilding the installer crate if the stub already exists.
+    #[arg(long)]
+    pub reuse_stub: bool,
+}
