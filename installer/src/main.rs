@@ -15,16 +15,14 @@ mod ui;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use common::exitcode::IwExitCode;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::PCWSTR;
-
-/// Exit code for a patch run against the wrong installed version. Distinct from
-/// generic failure (1) so a launcher can tell the two apart.
-const EXIT_VERSION_MISMATCH: i32 = 10;
 
 #[derive(Parser)]
 #[command(
@@ -93,7 +91,7 @@ struct Cli {
     preview: Option<String>,
 }
 
-fn main() {
+fn main() -> ExitCode {
     common::window_placement::capture_launch_monitor();
     let cli = Cli::parse();
 
@@ -103,30 +101,33 @@ fn main() {
     // modal.
     let console_mode = cli.silent || cli.verify || cli.verify_install;
 
-    if let Err(e) = run(cli) {
-        let code = if e.downcast_ref::<extract::VersionMismatch>().is_some() {
-            EXIT_VERSION_MISMATCH
-        } else {
-            1
-        };
-        #[cfg(feature = "hintway")]
-        {
-            analytics::error(analytics::classify_error(&e));
-            analytics::shutdown();
-        }
-        if console_mode {
-            attach_console();
-            eprintln!("Error: {e:#}");
-        } else {
-            report_fatal(&format!("{e:#}"));
-        }
-        std::process::exit(code);
-    }
+    let result = run(cli);
+
     #[cfg(feature = "hintway")]
-    analytics::shutdown();
+    {
+        if let Err(e) = &result {
+            analytics::error(analytics::classify_error(e));
+        }
+        analytics::shutdown();
+    }
+
+    let iw_exit_code: IwExitCode = match result {
+        Ok(exit) => exit,
+        Err(e) => {
+            if console_mode {
+                attach_console();
+                eprintln!("Error: {e:#}");
+            } else {
+                report_fatal(&format!("{e:#}"));
+            }
+            IwExitCode::from_error(&e)
+        }
+    };
+
+    ExitCode::from(iw_exit_code)
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli) -> Result<IwExitCode> {
     let translator = common::i18n::Translator::detect(cli.lang.as_deref());
     // Record the resolved language process-wide so plugin contexts and the
     // elevated worker (spawned with `--lang`) carry it.
@@ -136,14 +137,13 @@ fn run(cli: Cli) -> Result<()> {
     // finalize, stream events back. Spawned via UAC by the main process; needs
     // no payload setup here.
     if let Some(pipe_name) = cli.elevated_worker.as_deref() {
-        let code = match crate::elevation::run_as_worker(pipe_name) {
-            Ok(()) => 0,
+        return match crate::elevation::run_as_worker(pipe_name) {
+            Ok(()) => Ok(IwExitCode::Success),
             Err(e) => {
                 eprintln!("elevated-worker error: {e:#}");
-                1
+                Ok(IwExitCode::Failure)
             }
         };
-        std::process::exit(code);
     }
 
     // Plugin-host child: load the DLL, call the function, exit with its code.
@@ -169,7 +169,7 @@ fn run(cli: Cli) -> Result<()> {
     // e.g. `installer --preview minimal`, `--preview license`.
     #[cfg(debug_assertions)]
     if let Some(view) = cli.preview.as_deref() {
-        return ui::preview(view, translator);
+        return ui::preview(view, translator).map(|()| IwExitCode::Success);
     }
 
     let mut loaded = payload::load_and_verify()?;
@@ -212,7 +212,7 @@ fn run(cli: Cli) -> Result<()> {
             hintway_lang,
             ui::backend_name(),
         );
-        return ui::run_minimal(loaded, path, launch, translator);
+        return ui::run_minimal(loaded, path, launch, translator).map(|()| IwExitCode::Success);
     }
 
     if cli.silent {
@@ -232,7 +232,7 @@ fn run(cli: Cli) -> Result<()> {
             // Silent draws nothing, so probing a UI backend would be misleading.
             "none",
         );
-        return run_silent(loaded, path, launch, translator);
+        return run_silent(loaded, path, launch, translator).map(|()| IwExitCode::Success);
     }
 
     // Diagnostic: re-hash installed files against the manifest in the data dir.
@@ -242,7 +242,7 @@ fn run(cli: Cli) -> Result<()> {
         attach_console();
         let (data_dir, _) = extract::prior_install_info(&loaded.payload)
             .context("resolve data dir - is this product installed?")?;
-        return extract::verify_install(&data_dir);
+        return extract::verify_install(&data_dir).map(|()| IwExitCode::Success);
     }
 
     if cli.verify {
@@ -273,7 +273,7 @@ fn run(cli: Cli) -> Result<()> {
             loaded.archive().len(),
             license,
         );
-        return Ok(());
+        return Ok(IwExitCode::Success);
     }
 
     let prior = previous_install_dir(&loaded.payload);
@@ -290,7 +290,8 @@ fn run(cli: Cli) -> Result<()> {
     // Opt-in: an upgrade over an existing install uses the compact UI when the
     // new payload asks for it. First install always uses the full wizard.
     if already_installed && loaded.payload.upgrade_minimal_ui {
-        return ui::run_minimal(loaded, default_path, launch, translator);
+        return ui::run_minimal(loaded, default_path, launch, translator)
+            .map(|()| IwExitCode::Success);
     }
 
     // Lifts only the build-time `skip_path`: an existing install still skips Choose.
@@ -338,7 +339,7 @@ fn run(cli: Cli) -> Result<()> {
         analytics::set_privilege(info.requires_admin);
     }
 
-    Ok(())
+    Ok(IwExitCode::Success)
 }
 
 /// Attach to the parent console so output from this GUI-subsystem binary is
