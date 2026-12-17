@@ -3,6 +3,8 @@
 
 pub mod assoc;
 pub mod elevation;
+pub mod error;
+pub mod exitcode;
 pub mod i18n;
 pub mod lock;
 pub mod log;
