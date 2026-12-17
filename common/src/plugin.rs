@@ -11,6 +11,8 @@
 //! the parent side (verify each DLL's hash, spawn the child, enforce the
 //! required/timeout policy).
 
+use crate::error::{AbiUseError, AbiVersionMismatchError, LoadLibError, MissingAbiVersionError};
+use crate::exitcode::IwExitCode;
 use crate::model::plugin_ctx::PluginContext;
 use crate::model::plugin_entry::PluginEntry;
 use crate::utils::wide;
@@ -442,15 +444,10 @@ pub fn host_main(
     func: &str,
     pipe_name: Option<&str>,
     progress_pipe_name: Option<&str>,
-) -> i32 {
+) -> Result<IwExitCode> {
     let mut input = String::new();
-    if std::io::stdin().read_to_string(&mut input).is_err() {
-        return 101;
-    }
-    let ctx: PluginContext = match serde_json::from_str(&input) {
-        Ok(c) => c,
-        Err(_) => return 102,
-    };
+    std::io::stdin().read_to_string(&mut input)?;
+    let ctx: PluginContext = serde_json::from_str(&input)?;
     if let Ok(f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -484,7 +481,10 @@ pub fn host_main(
     }
 
     *LOG.lock().unwrap() = None;
-    code
+    return match code {
+        Ok(_) => Ok(IwExitCode::Success),
+        Err(e) => Err(e),
+    }
 }
 
 /// Open the write end of the descriptor pipe by name. `None` if it can't connect
@@ -508,13 +508,13 @@ fn open_pages_client(name: &str) -> Option<HANDLE> {
     }
 }
 
-unsafe fn call(dll: &Path, func: &str, ctx: &PluginContext) -> i32 {
+unsafe fn call(dll: &Path, func: &str, ctx: &PluginContext) -> Result<()> {
     let wdll = wide(&dll.as_os_str().to_string_lossy());
     let hmod = match unsafe { LoadLibraryW(PCWSTR(wdll.as_ptr())) } {
         Ok(h) if !h.is_invalid() => h,
         _ => {
             write_log("ERROR", "LoadLibrary failed");
-            return 110;
+            return Err(LoadLibError.into());
         }
     };
 
@@ -523,10 +523,10 @@ unsafe fn call(dll: &Path, func: &str, ctx: &PluginContext) -> i32 {
     result
 }
 
-unsafe fn call_loaded(hmod: HMODULE, func: &str, ctx: &PluginContext) -> i32 {
+unsafe fn call_loaded(hmod: HMODULE, func: &str, ctx: &PluginContext) -> Result<()> {
     let Some(abi_ptr) = (unsafe { GetProcAddress(hmod, s!("installway_abi_version")) }) else {
         write_log("ERROR", "plugin missing installway_abi_version");
-        return 111;
+        return Err(MissingAbiVersionError.into());
     };
     let abi_fn: AbiFn = unsafe { std::mem::transmute(abi_ptr) };
     let v = unsafe { abi_fn() };
@@ -535,7 +535,7 @@ unsafe fn call_loaded(hmod: HMODULE, func: &str, ctx: &PluginContext) -> i32 {
             "ERROR",
             &format!("ABI mismatch: plugin {v}, host {ABI_VERSION}"),
         );
-        return 112;
+        return Err(AbiVersionMismatchError.into());
     }
 
     let name = match func {
@@ -552,10 +552,10 @@ unsafe fn call_loaded(hmod: HMODULE, func: &str, ctx: &PluginContext) -> i32 {
                 "INFO",
                 "plugin has no installway_features - no feature selection",
             );
-            return 0;
+            return Ok(());
         }
         write_log("ERROR", &format!("plugin missing installway_{func}"));
-        return if func == "pages" { 114 } else { 113 };
+        return Err(AbiUseError{func: format!("installway_{func}")}.into())
     };
     let act: ActionFn = unsafe { std::mem::transmute(act_ptr) };
 

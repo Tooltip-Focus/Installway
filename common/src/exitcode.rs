@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use crate::error::VersionMismatch;
+use crate::error::{LoadLibError, MissingAbiVersionError, VersionMismatchError};
 
 /// Exit code used in Installway components. [0, 1, 2] are generic. [10->29] for installer. [30->59] for installer_builder. [60->89] for uninstaller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +14,10 @@ pub enum IwExitCode {
     VersionMismatch = 10,
     FailReadStdin = 11,
     FailJSONParse = 12,
+    FailLoadLib = 13,
+    MissingAbiVersion = 14, // Was exit 111
+    AbiVersionMismatch = 15, // Was exit 112
+    FailUseAbiFunction = 16 // Was 113 & 114
 }
 
 impl From<IwExitCode> for ExitCode {
@@ -24,8 +28,17 @@ impl From<IwExitCode> for ExitCode {
 
 impl IwExitCode {
     pub fn from_error(e: &anyhow::Error) -> Self {
-        if Self::has::<VersionMismatch>(e) {
+        if Self::has::<VersionMismatchError>(e) {
             return Self::VersionMismatch;
+        }
+        if Self::has::<LoadLibError>(e) {
+            return Self::FailLoadLib;
+        }
+        if Self::has::<MissingAbiVersionError>(e) {
+            return Self::MissingAbiVersion;
+        }
+        if Self::has::<MissingAbiVersionError>(e) {
+            return Self::AbiVersionMismatch;
         }
         Self::Failure
     }
@@ -47,5 +60,9 @@ mod tests {
         assert_eq!(IwExitCode::VersionMismatch as u8, 10);
         assert_eq!(IwExitCode::FailReadStdin as u8, 11);
         assert_eq!(IwExitCode::FailJSONParse as u8, 12);
+        assert_eq!(IwExitCode::FailLoadLib as u8, 13);
+        assert_eq!(IwExitCode::MissingAbiVersion as u8, 14);
+        assert_eq!(IwExitCode::AbiVersionMismatch as u8, 15);
+        assert_eq!(IwExitCode::FailUseAbiFunction as u8, 16);
     }
 }

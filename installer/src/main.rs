@@ -150,13 +150,12 @@ fn run(cli: Cli) -> Result<IwExitCode> {
     // The context arrives on stdin; needs no payload. Values are
     // `<dll> <func> [pages_pipe] [progress_pipe]` (clap guarantees the first 2).
     if let Some(args) = cli.run_plugin.as_deref() {
-        let code = common::plugin::host_main(
+        return common::plugin::host_main(
             Path::new(&args[0]),
             &args[1],
             args.get(2).filter(|s| !s.is_empty()).map(String::as_str),
             args.get(3).filter(|s| !s.is_empty()).map(String::as_str),
         );
-        std::process::exit(code);
     }
 
     // Record the shortcut opt-outs process-wide.
