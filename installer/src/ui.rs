@@ -27,11 +27,6 @@ use common::model::plugin_widget::PluginWidget;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-#[cfg(feature = "hintway")]
-pub fn backend_name() -> &'static str {
-    if winui::available() { "winui" } else { "win32" }
-}
-
 /// What the UI was started with; set once, before its window opens.
 struct Config {
     loaded: LoadedPayload,
@@ -268,7 +263,6 @@ fn sample_payload(view: &str) -> InstallerPayload {
         product: "Sample App".to_string(),
         product_id: "SampleApp".to_string(),
         publisher: "Acme Corp".to_string(),
-        hintway_tenant_id: None,
         from_version: is_patch.then(|| "1.1.0".to_string()),
         to_version: "1.2.0".to_string(),
         payload_blake3: String::new(),

@@ -41,16 +41,11 @@ if (-not (Test-Path -LiteralPath $config -PathType Leaf)) {
     throw "Config file '$config' not found in $(Get-Location). Mount your project with: docker run -v <project dir>:C:\work ..."
 }
 
-$hintway = (Get-Content -LiteralPath $config -Raw) -match '(?m)^\s*hintway_tenant_id\s*='
-"Hintway: $(if ($hintway) { 'on' } else { 'off' }) (stub built with your public key)"
-
-# Dependencies of both variants were compiled into the image, so only the
-# stub (its build script tracks INSTALLER_PUB_KEY) is rebuilt; no network needed.
-$cargoArgs = @('build', '--release', '--locked', '--offline', '-p', 'installer', '-p', 'uninstaller')
-if ($hintway) { $cargoArgs += '--features', 'installer/hintway,uninstaller/hintway' }
+# The dependencies were compiled into the image, so only the stub (its build
+# script tracks INSTALLER_PUB_KEY) is rebuilt; no network needed.
 $env:INSTALLER_PUB_KEY = $env:INSTALLWAY_PUB_KEY.Trim().ToLowerInvariant()
 Push-Location $src
-try { cargo @cargoArgs }
+try { cargo build --release --locked --offline -p installer -p uninstaller }
 finally {
     Pop-Location
     Remove-Item Env:\INSTALLER_PUB_KEY -ErrorAction Ignore

@@ -17,9 +17,6 @@ out        = "dist/setup-myapp-1.0.0.exe"
 # licenses = { fr = "EULA-fr.txt", de = "EULA-de.txt" }
 # banner  = "branding/header.png"
 
-# Install analytics: uncomment to use the Hintway-enabled stub.
-# hintway_tenant_id = "your-tenant-id"
-
 [[shortcut]]
 dir    = "%START_MENU%"
 name   = "%PRODUCT%"

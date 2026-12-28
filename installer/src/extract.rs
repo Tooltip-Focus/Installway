@@ -969,14 +969,7 @@ fn read_prior_features(payload: &InstallerPayload) -> (PathBuf, Option<Vec<Strin
 /// This product's prior install record (parsed `installer_info.json`) and the
 /// data dir holding it. `None` if never installed or no record parses.
 pub(crate) fn prior_install_info(payload: &InstallerPayload) -> Option<(PathBuf, InstallInfo)> {
-    prior_install_info_by_ids(&payload.publisher, &payload.product_id)
-}
-
-pub(crate) fn prior_install_info_by_ids(
-    publisher: &str,
-    product_id: &str,
-) -> Option<(PathBuf, InstallInfo)> {
-    data_dirs(publisher, product_id).find_map(|dir| {
+    data_dirs(&payload.publisher, &payload.product_id).find_map(|dir| {
         let info = InstallInfo::read(&dir).ok()?;
         Some((dir, info))
     })
@@ -1929,8 +1922,8 @@ mod tests {
 
     // A patch aimed at a version that is not installed is refused before
     // anything is touched, and must surface as a *downcastable* VersionMismatch
-    // - `main` and `analytics` both key off the concrete type for their exit
-    // code, so no wrapping context may be added on the way out of `install`.
+    // - `main` keys its exit code off the concrete type, so no wrapping context
+    // may be added on the way out of `install`.
     #[test]
     fn install_patch_version_mismatch_stays_downcastable() {
         let d = tempfile::tempdir().unwrap();

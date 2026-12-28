@@ -70,23 +70,9 @@ The kit contains:
 installer_builder.exe   the packer
 installer.exe           installer stub
 uninstall.exe           uninstaller
-installer-hintway.exe   installer stub with Hintway install analytics
-uninstall-hintway.exe   uninstaller with Hintway install analytics
 hdiffz.exe              binary diff tool, for patch installers
 priv.key, pub.key       the kit's shared signing key pair
 pack.ps1, pack.cmd      wrappers around `installer_builder pack`
-```
-
-## Hintway variant
-
-The stub and the uninstaller only contain [Hintway](hintway.md) support when
-compiled with it, so the kit and the images pick the right build from the
-config file. With `hintway_tenant_id` set, they use the Hintway-enabled
-variant; without it, the plain one, which contains no Hintway code. The first
-output line says which one:
-
-```text
-Hintway: on (installer-hintway.exe, uninstall-hintway.exe)
 ```
 
 ## Docker images

@@ -47,12 +47,10 @@ RUN git clone --quiet https://github.com/microsoft/vcpkg C:\vcpkg; `
 COPY . C:/src
 WORKDIR C:/src
 
-# Compile everything once, both stub variants, with a throwaway key: the
-# dependencies are then cached and a run only rebuilds the stub, offline.
+# Compile everything once with a throwaway key: the dependencies are then
+# cached and a run only rebuilds the stub, offline.
 RUN $env:INSTALLER_PUB_KEY = '11' * 32; `
     cargo build --release --locked -p installer_builder -p installer -p uninstaller; `
-    if ($LASTEXITCODE) { exit $LASTEXITCODE }; `
-    cargo build --release --locked -p installer -p uninstaller --features installer/hintway,uninstaller/hintway; `
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 COPY ci/docker/entrypoint.ps1 C:/installway/entrypoint.ps1

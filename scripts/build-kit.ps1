@@ -1,7 +1,7 @@
 # Build the portable Installway kit: the builder, plus the installer stub and
-# the uninstaller in two variants (plain and Hintway) compiled with the given
-# public key, hdiffz, the key pair and the wrappers from ci/kit. Then packs a
-# sample project with the kit and runs `--verify` (skip with -SkipTest).
+# the uninstaller compiled with the given public key, hdiffz, the key pair and
+# the wrappers from ci/kit. Then packs a sample project with the kit and runs
+# `--verify` (skip with -SkipTest).
 # Used by the release workflow; runnable locally.
 #
 #   ./scripts/build-kit.ps1 -PrivKeyHex <hex> -PubKeyHex <hex> [-OutDir dist\kit] [-SkipTest]
@@ -38,19 +38,12 @@ New-Item -ItemType Directory -Force $OutDir | Out-Null
 $release = Join-Path $root 'target\release'
 $env:INSTALLER_PUB_KEY = $PubKeyHex
 try {
-    Write-Host '== build builder + stub + uninstaller (plain) =='
+    Write-Host '== build builder + stub + uninstaller =='
     cargo build --release --locked -p installer_builder -p installer -p uninstaller
-    Assert-Exit 'cargo build (plain)'
+    Assert-Exit 'cargo build'
     foreach ($exe in 'installer_builder.exe', 'installer.exe', 'uninstall.exe') {
         Copy-Item (Join-Path $release $exe) $OutDir
     }
-
-    # Same target dir: copy the plain pair out before this build overwrites it.
-    Write-Host '== build stub + uninstaller (hintway) =='
-    cargo build --release --locked -p installer -p uninstaller --features installer/hintway,uninstaller/hintway
-    Assert-Exit 'cargo build (hintway)'
-    Copy-Item (Join-Path $release 'installer.exe') (Join-Path $OutDir 'installer-hintway.exe')
-    Copy-Item (Join-Path $release 'uninstall.exe') (Join-Path $OutDir 'uninstall-hintway.exe')
 }
 finally {
     Remove-Item Env:\INSTALLER_PUB_KEY -ErrorAction Ignore

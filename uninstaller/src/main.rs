@@ -3,8 +3,6 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(feature = "hintway")]
-mod analytics;
 mod cleanup;
 mod relaunch;
 mod stages;
@@ -89,16 +87,9 @@ enum Cmd {
 fn main() {
     let launch_monitor = LaunchMonitor::capture();
     if let Err(e) = run(launch_monitor) {
-        #[cfg(feature = "hintway")]
-        {
-            analytics::error_from(&e);
-            analytics::shutdown();
-        }
         ui::fatal(&format!("{e:#}"));
         std::process::exit(1);
     }
-    #[cfg(feature = "hintway")]
-    analytics::shutdown();
 }
 
 fn run(launch_monitor: LaunchMonitor) -> Result<()> {
@@ -143,11 +134,7 @@ fn run(launch_monitor: LaunchMonitor) -> Result<()> {
             display_name,
             show_complete,
         }) => stages::finalize::run(data_dir, product, parent_pid, display_name, show_complete),
-        None => {
-            #[cfg(feature = "hintway")]
-            analytics::init_for_run(cli.silent);
-            stages::uninstall::run(cli.silent)
-        }
+        None => stages::uninstall::run(cli.silent),
     }
 }
 

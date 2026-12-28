@@ -72,8 +72,6 @@ pub(super) fn start_install(feed: Feed, path: PathBuf, plugin_inputs: InputsByPl
             common::log::info("install cancelled by user");
             feed.signal.call(Signal::Cancelled);
         } else if e.is::<crate::extract::PermissionDeniedError>() {
-            #[cfg(feature = "hintway")]
-            crate::analytics::error("permission_denied");
             if let Ok(mut slot) = PERM_ERROR.lock() {
                 *slot = Some(PermError {
                     path: ctx.install_dir,
@@ -82,8 +80,6 @@ pub(super) fn start_install(feed: Feed, path: PathBuf, plugin_inputs: InputsByPl
             }
             feed.signal.call(Signal::PermError);
         } else {
-            #[cfg(feature = "hintway")]
-            crate::analytics::error(crate::analytics::classify_error(&e));
             feed.signal.call(Signal::Error(format!("{e:#}")));
         }
     });
@@ -106,23 +102,13 @@ pub(super) fn start_elevated_install(feed: Feed, payload: PermError) {
             },
         );
         match result {
-            Ok(()) => {
-                #[cfg(feature = "hintway")]
-                crate::analytics::stage("done");
-                feed.signal.call(Signal::Done);
-            }
+            Ok(()) => feed.signal.call(Signal::Done),
             Err(e) if e.is::<crate::elevation::UacCancelledError>() => {
-                #[cfg(feature = "hintway")]
-                crate::analytics::error("elevation_cancelled");
                 feed.signal.call(Signal::PermDenied(
                     payload.path.to_string_lossy().into_owned(),
                 ));
             }
-            Err(e) => {
-                #[cfg(feature = "hintway")]
-                crate::analytics::error(crate::analytics::classify_error(&e));
-                feed.signal.call(Signal::Error(format!("{e:#}")));
-            }
+            Err(e) => feed.signal.call(Signal::Error(format!("{e:#}"))),
         }
     });
 }

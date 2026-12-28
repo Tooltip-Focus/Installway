@@ -67,8 +67,7 @@ as a post-build step, and the builder prints the exact command. See
 - [Customizing the installer](packaging/branding.md) covers everything you can
   declare at pack time: branding, wizard behavior, shortcuts, file
   associations, registry keys, feature packs, and plugins.
-- [Shipping](packaging/signing.md) covers Authenticode signing and optional
-  install analytics.
+- [Shipping](packaging/signing.md) covers Authenticode signing.
 - [Installing and uninstalling](running/install.md) describes what the built
   installer does at runtime: the three install modes, per-user versus
   machine-wide installs, and uninstall.

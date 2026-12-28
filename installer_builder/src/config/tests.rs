@@ -19,7 +19,6 @@ const SAMPLE: &str = "\
 product = 'myapp'
 product_id = 'myapp'
 publisher = 'Acme'
-hintway_tenant_id = 'tenant-123'
 to_version = '1.0'
 input = 'build/myapp'
 exe = 'myapp.exe'
@@ -45,7 +44,6 @@ fn resolves_from_file() {
     assert_eq!(r.product, "myapp");
     assert_eq!(r.product_id, "myapp");
     assert_eq!(r.publisher, "Acme");
-    assert_eq!(r.opts.hintway_tenant_id.as_deref(), Some("tenant-123"));
     assert_eq!(r.assoc, vec![AssocEntry::Short(".myx:Doc".to_string())]);
     assert!(r.opts.force_reinstall); // from file
     assert_eq!(r.opts.pak_workers, std::num::NonZeroU32::new(4));

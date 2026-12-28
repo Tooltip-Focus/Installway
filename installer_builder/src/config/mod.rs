@@ -81,10 +81,6 @@ impl PackArgs {
         if publisher.trim().is_empty() {
             bail!("--publisher must not be empty");
         }
-        if let Some(id) = &mut opts.hintway_tenant_id {
-            *id = id.trim().to_string();
-            ensure!(!id.is_empty(), "'hintway_tenant_id' must not be empty");
-        }
 
         // Features: shortcuts may reference them by id (validated below).
         let features = build_features(take(&mut opts.features))?;
@@ -140,7 +136,7 @@ fn merge(cli: PackOptions, file: PackOptions) -> PackOptions {
         either_on: force_reinstall purge_unknown_files skip_license skip_path
             allow_force_path_window_state upgrade_minimal_ui show_uninstall_complete reuse_stub;
         cli_only: config license_lang;
-        file_only: hintway_tenant_id licenses registry plugins shortcuts features feature_mode;
+        file_only: licenses registry plugins shortcuts features feature_mode;
     }
 }
 
