@@ -4,16 +4,13 @@ use crate::model::launch_option::LaunchOption;
 use crate::model::manifest::Manifest;
 use crate::model::payload_kind::PayloadKind;
 use crate::model::plugin_entry::PluginEntry;
-use crate::model::plugin_phase::PluginPhase;
 use crate::model::registry_entry::RegistryEntry;
-use crate::model::registry_kind::RegistryKind;
-use crate::model::registry_value::RegistryValue;
 use crate::model::shortcut_entry::ShortcutEntry;
 use crate::model::uninstall_dir_policy::UninstallDirPolicy;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct InstallerPayload {
     pub kind: PayloadKind,
     /// Human-facing display name: ARP `DisplayName`, version-info ProductName,
@@ -33,7 +30,6 @@ pub struct InstallerPayload {
     pub to_version: String,
     pub min_installer_version: String,
     pub payload_blake3: String,
-    pub created_at_unix: i64,
     pub manifest: Manifest,
     /// Optional EULA source shown as CommonMark on the License page.
     /// `None` falls back to a built-in placeholder.
@@ -114,75 +110,5 @@ impl InstallerPayload {
             .or(self.license_text.as_ref())
             .map(String::as_str)
             .filter(|t| !t.is_empty())
-    }
-}
-
-impl Default for InstallerPayload {
-    fn default() -> Self {
-        Self {
-            kind: PayloadKind::Patch,
-            product: "P".into(),
-            product_id: "P_id".into(),
-            publisher: "Pub".into(),
-            hintway_tenant_id: None,
-            from_version: Some("1.0".into()),
-            to_version: "1.1".into(),
-            min_installer_version: "1.0.0".into(),
-            payload_blake3: "abc".into(),
-            created_at_unix: 123,
-            manifest: Manifest {
-                version: "1.1".into(),
-                exe: Some("a.exe".into()),
-                files: Default::default(),
-                deleted_files: vec![],
-                full_size: 0,
-                total_patch_size: 0,
-                features: vec![],
-                default_features: vec![],
-                feature_mode: Default::default(),
-            },
-            license_text: None,
-            license_texts: BTreeMap::new(),
-            associations: vec![FileAssoc {
-                ext: ".x".into(),
-                description: "X".into(),
-                icon: r"res\doc.ico".into(),
-                icon_index: -101,
-            }],
-            shortcuts: vec![ShortcutEntry {
-                dir: r"%DESKTOP%".into(),
-                name: "P".into(),
-                target: "a.exe".into(),
-                args: "--flag".into(),
-                feature: String::new(),
-            }],
-            force_reinstall: true,
-            purge_unknown_files: true,
-            skip_license: true,
-            skip_path: false,
-            allow_force_path_window_state: true,
-            install_dir_restriction: InstallDirRestriction::DefaultDirOnly,
-            uninstall_dir_policy: UninstallDirPolicy::Tracked,
-            default_install_dir: Some(r"%LOCALAPPDATA%\Programs\P".into()),
-            upgrade_minimal_ui: true,
-            registry: vec![RegistryEntry {
-                hive: "HKCU".into(),
-                key: r"Software\Acme\App".into(),
-                name: "Build".into(),
-                kind: RegistryKind::Dword,
-                value: RegistryValue::Int(42),
-            }],
-            plugins: vec![PluginEntry {
-                name: "p1".into(),
-                file: "plugins/p1.dll".into(),
-                blake3: "abc".into(),
-                phase: PluginPhase::PreInstall,
-                required: true,
-                ui: true,
-            }],
-            show_uninstall_complete: true,
-            launch_option: LaunchOption::Unchecked,
-            active_features: vec![],
-        }
     }
 }

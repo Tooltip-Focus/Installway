@@ -7,8 +7,7 @@
 //! is `Clone + PartialEq` data. Build-time configuration lives in the
 //! thread-locals below instead, and values that are neither `PartialEq` nor
 //! `Send` (the [`Wizard`](super::wizard_state::Wizard), a `PluginPage`, the
-//! collected inputs) stay in [`WIZARD`] or the mailboxes at the bottom, with the
-//! model carrying only a counter or tag.
+//! collected inputs) stay in [`WIZARD`] or the mailboxes at the bottom.
 
 use common::model::install_dir_restriction::InstallDirRestriction;
 use common::model::installer_payload::InstallerPayload;
@@ -37,9 +36,6 @@ pub(super) enum Dialog {
 
 /// A one-shot edge from a background thread. Heavier payloads are parked in the
 /// mailboxes below and picked up on the UI thread.
-///
-/// The trailing `u64` preserves the ordering of repeated plugin and close
-/// events published between component polls.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(super) enum Signal {
     #[default]
@@ -53,10 +49,10 @@ pub(super) enum Signal {
     /// Cancel rollback finished; close cleanly.
     Cancelled,
     /// Step query finished; [`QUERIED_STEP`] holds it.
-    PluginStep(u64),
-    PluginProgress(u32, u64),
+    PluginStep,
+    PluginProgress(u32),
     /// The close guard swallowed a `WM_CLOSE` and wants a confirmation.
-    CloseRequested(u64),
+    CloseRequested,
 }
 
 /// Lets the `WM_CLOSE` guard raise a signal; it runs in a window subclass with
@@ -79,9 +75,6 @@ pub(super) struct Model {
     pub launch: bool,
     pub error_text: String,
     pub progress: Progress,
-    /// Bumped when the current plugin page changes, so the render function
-    /// re-reads the descriptor that cannot live in the model.
-    pub page_epoch: u64,
     /// Live answers, keyed `"<page_id>.<widget_id>"`.
     pub answers: PluginInputs,
     /// A background query is running; nav is disabled.
@@ -102,7 +95,6 @@ impl Model {
             launch: false,
             error_text: String::new(),
             progress: Progress::default(),
-            page_epoch: 0,
             answers: PluginInputs::new(),
             busy: false,
             auto_run: false,

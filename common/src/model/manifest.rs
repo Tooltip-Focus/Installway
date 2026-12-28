@@ -14,8 +14,6 @@ pub struct Manifest {
     pub deleted_files: Vec<String>,
     #[serde(default)]
     pub full_size: u64,
-    #[serde(default)]
-    pub total_patch_size: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     /// Subset of `features` enabled by default on a fresh install.

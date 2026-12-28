@@ -111,7 +111,6 @@ pub(super) struct UiState {
     pub phase: Phase,
     pub cancel: Arc<AtomicBool>,
     pub progress: Arc<std::sync::Mutex<ProgressState>>,
-    pub error_text: String,
     pub font_normal: HFONT,
     pub font_bold: HFONT,
     pub font_header: HFONT,
@@ -140,7 +139,6 @@ pub(super) struct UiState {
 thread_local! {
     pub(super) static STATE: RefCell<Option<Rc<RefCell<UiState>>>> = const { RefCell::new(None) };
     pub(super) static PAYLOAD: RefCell<Option<InstallerPayload>> = const { RefCell::new(None) };
-    pub(super) static UNINSTALLER: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
     /// Raw header-banner PNG bytes (resource id=5), seeded by [`run`] and decoded
     /// into [`UiState::banner`] when the window is built. None = flat strip.
     pub(super) static BANNER_PNG: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
@@ -244,7 +242,6 @@ pub fn run(
     let skip_path = loaded.payload.skip_path || already_installed;
 
     PAYLOAD.with(|p| *p.borrow_mut() = Some(loaded.payload.clone()));
-    UNINSTALLER.with(|u| *u.borrow_mut() = Some(loaded.uninstaller_bytes.clone()));
     BANNER_PNG.with(|b| *b.borrow_mut() = loaded.banner_png.clone());
     LAUNCH_FLAG.with(|l| *l.borrow_mut() = launch_flag);
     SKIP_LICENSE.with(|s| *s.borrow_mut() = skip_license);
@@ -336,7 +333,6 @@ unsafe fn create_window(
                 total: 0,
                 name: String::new(),
             })),
-            error_text: String::new(),
             font_normal,
             font_bold,
             font_header,
@@ -849,11 +845,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else {
                 String::new()
             };
-            STATE.with(|s| {
-                if let Some(state) = s.borrow().as_ref() {
-                    state.borrow_mut().error_text = text.clone();
-                }
-            });
             helpers::set_dlg_text(hwnd, ID_ERROR_BOX, &text);
             apply_phase(hwnd, Phase::Error);
             LRESULT(0)
@@ -890,11 +881,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     "No permission to write to:\n{}\n\nThis location requires administrator rights.",
                     path.display()
                 );
-                STATE.with(|s| {
-                    if let Some(state) = s.borrow().as_ref() {
-                        state.borrow_mut().error_text = msg.clone();
-                    }
-                });
                 helpers::set_dlg_text(hwnd, ID_ERROR_BOX, &msg);
                 apply_phase(hwnd, Phase::Error);
             }

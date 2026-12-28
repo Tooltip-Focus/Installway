@@ -28,7 +28,6 @@ use ed25519_dalek::{Signer, SigningKey};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn run(args: &PackArgs) -> Result<()> {
     let patch_from = match (&args.from_dir, &args.from_version) {
@@ -252,10 +251,6 @@ fn sign_payload(
         to_version: args.to_version.clone(),
         min_installer_version: args.min_installer_version.clone(),
         payload_blake3: bytes_blake3(archive_bytes),
-        created_at_unix: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or_default(),
         manifest,
         license_text: licenses.default,
         license_texts: licenses.translations,

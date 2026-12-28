@@ -315,9 +315,6 @@ impl ButtonCompat {
         self.inner = self.inner.grid_column(v);
         self
     }
-    pub fn with_key(self, _: impl Into<Key>) -> Self {
-        self
-    }
 }
 impl From<ButtonCompat> for Element {
     fn from(v: ButtonCompat) -> Self {

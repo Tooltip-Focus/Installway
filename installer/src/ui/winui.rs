@@ -20,7 +20,7 @@ use model::{
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::WM_CLOSE;
@@ -41,9 +41,6 @@ static MAIN_HWND: WindowHandle = WindowHandle::new();
 
 static INSTALL_RUNNING: AtomicBool = AtomicBool::new(false);
 
-/// Two X presses must not compare equal, or the second write is a no-op.
-static CLOSE_SEQ: AtomicU64 = AtomicU64::new(0);
-
 const SUBCLASS_ID: usize = 0x1_5A11;
 
 pub use winui_support::available;
@@ -63,14 +60,6 @@ pub fn run(
     // reinstall must not make a second copy. So Choose is always skipped then.
     let skip_license = loaded.payload.skip_license;
     let skip_path = loaded.payload.skip_path || already_installed;
-
-    let title = translator.fmt(
-        "install.window_title",
-        &[
-            ("product", &loaded.payload.product),
-            ("version", &loaded.payload.to_version),
-        ],
-    );
 
     seed_config(
         &loaded,
@@ -95,7 +84,6 @@ pub fn run(
         tmp
     });
 
-    let _ = title;
     launch_app::<wizard::WizardApp>(())
 }
 
@@ -107,11 +95,9 @@ pub fn run_minimal(
     translator: common::i18n::Translator,
 ) -> Result<bool> {
     MAIN_HWND.reset();
-    let title = translator.get("install.minimal_title");
     seed_config(&loaded, &install_dir, launch, true, true, translator);
     stage_product_icon();
     minimal::set_job(loaded, install_dir, launch);
-    let _ = title;
     launch_app::<minimal::Minimal>(())
 }
 
@@ -193,8 +179,7 @@ unsafe extern "system" fn close_guard(
     _data: usize,
 ) -> LRESULT {
     if msg == WM_CLOSE && INSTALL_RUNNING.load(Ordering::Relaxed) {
-        let seq = CLOSE_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-        model::raise(Signal::CloseRequested(seq));
+        model::raise(Signal::CloseRequested);
         return LRESULT(0);
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -261,13 +246,6 @@ pub(super) fn path_line(text: &str, cell: impl Fn(TextBlock) -> TextBlock) -> Vi
 #[cfg(debug_assertions)]
 pub fn preview(view: &str, translator: common::i18n::Translator) -> Result<bool> {
     let payload = crate::ui::sample_payload(view);
-    let title = translator.fmt(
-        "install.window_title",
-        &[
-            ("product", &payload.product),
-            ("version", &payload.to_version),
-        ],
-    );
     PAYLOAD.with(|p| *p.borrow_mut() = Some(payload));
     LAUNCH_FLAG.with(|l| *l.borrow_mut() = true);
     DEFAULT_PATH.with(|d| *d.borrow_mut() = r"C:\Program Files\Sample App".to_string());
@@ -291,7 +269,6 @@ pub fn preview(view: &str, translator: common::i18n::Translator) -> Result<bool>
 
     if view == "minimal" {
         stage_product_icon();
-        let _ = title;
         return launch_app::<minimal::Minimal>(());
     }
 
@@ -301,7 +278,6 @@ pub fn preview(view: &str, translator: common::i18n::Translator) -> Result<bool>
     }
 
     wizard::set_preview_phase(view);
-    let _ = title;
     launch_app::<wizard::WizardApp>(())
 }
 

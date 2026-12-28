@@ -1071,19 +1071,13 @@ fn recover_if_interrupted(temp_dir: &Path, install_dir: &Path) {
     common::log::warn("found interrupted commit journal - rolling back");
     let staged_dir = temp_dir.join("staged");
     let backup_dir = temp_dir.join("backup");
-    for line in content.lines().filter(|l| !l.trim().is_empty()) {
-        let (kind, rel) = match line.split_once('\t') {
-            Some(("A", r)) => ('A', r),
-            Some(("D", r)) => ('D', r),
-            // Legacy untyped line: restore a backup if present, never delete.
-            _ => ('D', line),
-        };
+    for (kind, rel) in content.lines().filter_map(|l| l.split_once('\t')) {
         // Ignore anything that wouldn't be a safe relative path.
         if safe_rel(rel).is_err() {
             continue;
         }
         match kind {
-            'A' => restore_add(install_dir, &staged_dir, &backup_dir, rel),
+            "A" => restore_add(install_dir, &staged_dir, &backup_dir, rel),
             _ => restore_delete(install_dir, &backup_dir, rel),
         }
     }
@@ -1779,27 +1773,6 @@ mod tests {
         assert!(!temp.exists());
     }
 
-    // Legacy untyped journal lines: restore backups, never delete.
-    #[test]
-    fn recover_legacy_journal_never_deletes() {
-        let base = tempfile::tempdir().unwrap();
-        let app = base.path().join("app");
-        let temp = app.join(".installer_tmp");
-        let backup = temp.join("backup");
-        fs::create_dir_all(&backup).unwrap();
-
-        fs::write(app.join("a.txt"), b"NEW").unwrap();
-        fs::write(backup.join(staged_name("a.txt")), b"OLD").unwrap();
-        fs::write(app.join("b.txt"), b"LIVE").unwrap();
-
-        fs::write(journal_path(&temp), "a.txt\nb.txt\n").unwrap();
-
-        recover_if_interrupted(&temp, &app);
-
-        assert_eq!(fs::read(app.join("a.txt")).unwrap(), b"OLD");
-        assert_eq!(fs::read(app.join("b.txt")).unwrap(), b"LIVE");
-    }
-
     // A file with invalid post-commit metadata is rewritten from the payload
     // instead of triggering a rollback.
     #[test]
@@ -1852,7 +1825,6 @@ mod tests {
             files,
             deleted_files: Vec::new(),
             full_size,
-            total_patch_size: 0,
             features: features.iter().map(|s| s.to_string()).collect(),
             default_features: Vec::new(),
             feature_mode: Default::default(),
@@ -2007,14 +1979,11 @@ mod tests {
         m.full_size = files.iter().map(|(_, c)| c.len() as u64).sum();
         InstallerPayload {
             kind: PayloadKind::Full,
-            from_version: None,
+            product: "P".into(),
+            product_id: "P_id".into(),
+            publisher: "Pub".into(),
+            to_version: "1.1".into(),
             manifest: m,
-            force_reinstall: false,
-            purge_unknown_files: false,
-            associations: Vec::new(),
-            shortcuts: Vec::new(),
-            registry: Vec::new(),
-            plugins: Vec::new(),
             ..Default::default()
         }
     }

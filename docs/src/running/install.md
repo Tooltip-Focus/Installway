@@ -83,7 +83,7 @@ For each file in the manifest:
    rename atomically.
 
 Files listed in `deleted_files` are removed afterward. `version.json` and
-`installer_manifest.json` are written to the install root as the canonical
+`installer_manifest.json` are written to the data folder as the canonical
 record, and as the state any later patch needs.
 
 ## Transactional and crash-safe

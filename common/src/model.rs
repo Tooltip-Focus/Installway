@@ -42,11 +42,14 @@ mod tests {
     use super::launch_option::LaunchOption;
     use super::page_step::PageStep;
     use super::payload_kind::PayloadKind;
+    use super::plugin_entry::PluginEntry;
     use super::plugin_page::PluginPage;
     use super::plugin_phase::PluginPhase;
     use super::plugin_widget::PluginWidget;
+    use super::registry_entry::RegistryEntry;
     use super::registry_kind::RegistryKind;
     use super::registry_value::RegistryValue;
+    use super::shortcut_entry::ShortcutEntry;
     use super::uninstall_dir_policy::UninstallDirPolicy;
     use crate::model::feature_select::FeatureSelection;
 
@@ -56,7 +59,7 @@ mod tests {
         let j = r#"{
             "kind":"Full","product":"P","from_version":null,"to_version":"1.0",
             "min_installer_version":"1.0.0","payload_blake3":"deadbeef",
-            "created_at_unix":0,"manifest":{"version":"1.0","files":{}}
+            "manifest":{"version":"1.0","files":{}}
         }"#;
         let p: InstallerPayload = serde_json::from_str(j).unwrap();
         assert_eq!(p.publisher, "");
@@ -119,7 +122,48 @@ mod tests {
     #[test]
     fn payload_roundtrips() {
         let mut p = InstallerPayload {
+            product_id: "P_id".into(),
+            publisher: "Pub".into(),
             hintway_tenant_id: Some("tenant-123".into()),
+            from_version: Some("1.0".into()),
+            associations: vec![FileAssoc {
+                ext: ".x".into(),
+                description: "X".into(),
+                icon: r"res\doc.ico".into(),
+                icon_index: -101,
+            }],
+            shortcuts: vec![ShortcutEntry {
+                dir: r"%DESKTOP%".into(),
+                name: "P".into(),
+                target: "a.exe".into(),
+                args: "--flag".into(),
+                feature: String::new(),
+            }],
+            force_reinstall: true,
+            purge_unknown_files: true,
+            skip_license: true,
+            allow_force_path_window_state: true,
+            install_dir_restriction: InstallDirRestriction::DefaultDirOnly,
+            uninstall_dir_policy: UninstallDirPolicy::Tracked,
+            default_install_dir: Some(r"%LOCALAPPDATA%\Programs\P".into()),
+            upgrade_minimal_ui: true,
+            registry: vec![RegistryEntry {
+                hive: "HKCU".into(),
+                key: r"Software\Acme\App".into(),
+                name: "Build".into(),
+                kind: RegistryKind::Dword,
+                value: RegistryValue::Int(42),
+            }],
+            plugins: vec![PluginEntry {
+                name: "p1".into(),
+                file: "plugins/p1.dll".into(),
+                blake3: "abc".into(),
+                phase: PluginPhase::PreInstall,
+                required: true,
+                ui: true,
+            }],
+            show_uninstall_complete: true,
+            launch_option: LaunchOption::Unchecked,
             ..Default::default()
         };
         p.license_texts.insert("fr".into(), "Licence".into());

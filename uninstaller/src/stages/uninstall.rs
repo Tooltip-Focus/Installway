@@ -250,7 +250,6 @@ pub(crate) fn do_cleanup(
     }
 
     step("state");
-    cleanup::remove_app_state_files(app_dir);
     // The finalize step applies the policy again once this process has exited;
     // clear the empty folders now in case it never runs.
     match info.uninstall_dir_policy {
