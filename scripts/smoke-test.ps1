@@ -47,7 +47,7 @@ try {
     Assert-Exit 'pack'
 
     Write-Host '== verify =='
-    & $setup --verify
+    & $setup --verify | Out-Host
     Assert-Exit 'setup.exe --verify'
 
     Write-Host 'SMOKE OK'

@@ -64,7 +64,7 @@ try {
     }
     Assert-Exit 'pack'
 
-    & (Join-Path $project 'out\setup.exe') --verify
+    & (Join-Path $project 'out\setup.exe') --verify | Out-Host
     Assert-Exit 'setup.exe --verify'
 
     Write-Host 'PACKAGING OK'
