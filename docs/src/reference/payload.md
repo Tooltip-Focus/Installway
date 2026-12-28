@@ -40,7 +40,6 @@ serializer-determinism trap.
 | `hintway_tenant_id` | `Option<String>` | Hintway tenant UUID configured at pack time. |
 | `from_version` | `Option<String>` | Set for patches; pins the target version. |
 | `to_version` | `String` | |
-| `min_installer_version` | `String` | Minimum stub version allowed to run this payload. Default `1.0.0`. |
 | `payload_blake3` | `String` | BLAKE3 of the payload archive, re-verified before extraction. |
 | `manifest` | `Manifest` | The per-file table; see below. |
 | `license_text` | `Option<String>` | UTF-8 EULA source rendered as CommonMark on the License page. |

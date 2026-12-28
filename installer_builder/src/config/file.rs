@@ -97,7 +97,6 @@ pub struct PackFile {
     /// Raw so [`build_assoc_entries`](super::assoc::build_assoc_entries) can report precise errors.
     #[serde(default)]
     pub assoc: Vec<toml::Value>,
-    pub min_installer_version: Option<String>,
     #[serde(default)]
     pub force_reinstall: bool,
     pub pak_workers: Option<NonZeroU32>,

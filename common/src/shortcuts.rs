@@ -44,9 +44,6 @@ pub fn common_start_menu_dir() -> Option<PathBuf> {
 fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     unsafe {
         let pwstr = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
-        if pwstr.is_null() {
-            return None;
-        }
         let s = pwstr.to_string().ok();
         CoTaskMemFree(Some(pwstr.0 as *const core::ffi::c_void));
         s.map(PathBuf::from)

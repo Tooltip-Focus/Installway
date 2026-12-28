@@ -16,8 +16,7 @@ use common::utils::{days_to_ymd, wide};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ShortcutOptions {
@@ -129,23 +128,8 @@ fn finalize(
     // (it locks the new file to scan it), so a bare write could fail the
     // install after every product file is already in place.
     let uninstaller_path = data_dir.join("uninstall.exe");
-    if let Err(e) = common::utils::write_atomic(&uninstaller_path, uninstaller_bytes) {
-        // The retry budget in write_atomic covers transient AV locks. If it is
-        // still failing here the uninstaller itself may be running (edge case:
-        // user triggered uninstall then immediately re-ran the installer). Kill
-        // it and retry once.
-        common::log::warn(format!(
-            "uninstaller write failed ({e:#}); checking for a running instance"
-        ));
-        if crate::proc::kill_if_running(&uninstaller_path) {
-            common::log::info("terminated running uninstaller; retrying write");
-            thread::sleep(Duration::from_millis(500));
-            common::utils::write_atomic(&uninstaller_path, uninstaller_bytes)
-                .with_context(|| format!("write {}", uninstaller_path.display()))?;
-        } else {
-            return Err(e).with_context(|| format!("write {}", uninstaller_path.display()));
-        }
-    }
+    common::utils::write_atomic(&uninstaller_path, uninstaller_bytes)
+        .with_context(|| format!("write {}", uninstaller_path.display()))?;
 
     // Uninstall subkey = product_id (validated registry-safe at build time).
     let key = payload.product_id.clone();
@@ -641,7 +625,7 @@ fn register_uninstall(
         set_sz_logged(hkey, "DisplayIcon", &icon);
         set_sz_logged(hkey, "NoModify", "1");
         set_sz_logged(hkey, "NoRepair", "1");
-        let est_kb = (install_bytes / 1024).min(u32::MAX as u64) as u32;
+        let est_kb = (install_bytes / 1024) as u32;
         if est_kb > 0 {
             set_dword_logged(hkey, "EstimatedSize", est_kb);
         }

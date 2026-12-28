@@ -16,18 +16,19 @@ use windows::core::PCWSTR;
 pub const FS_RETRIES: usize = 50;
 pub const FS_RETRY_DELAY: Duration = Duration::from_millis(100);
 
+/// Only a lock is worth waiting for; any other error (a missing file, a full
+/// disk) comes back at once.
 fn retry_fs<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
-    let mut last = std::io::Error::other("exhausted");
-    for _ in 0..FS_RETRIES {
+    for _ in 1..FS_RETRIES {
         match op() {
-            Ok(v) => return Ok(v),
-            Err(e) => {
-                last = e;
-                std::thread::sleep(FS_RETRY_DELAY);
+            // Access denied, sharing violation, lock violation, file mapped in memory.
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224)) => {
+                std::thread::sleep(FS_RETRY_DELAY)
             }
+            done => return done,
         }
     }
-    Err(last)
+    op()
 }
 
 /// Rename `src` → `dest`, retrying transient failures. Creates `dest`'s parent.
@@ -48,14 +49,7 @@ pub fn rename_retry(src: &Path, dest: &Path) -> Result<()> {
             }
         })
     })
-    .with_context(|| {
-        format!(
-            "could not move {} -> {} after {} attempts",
-            src.display(),
-            dest.display(),
-            FS_RETRIES
-        )
-    })
+    .with_context(|| format!("could not move {} -> {}", src.display(), dest.display()))
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -100,26 +94,15 @@ pub fn copy_retry(src: &Path, dest: &Path) -> Result<()> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    retry_fs(|| fs::copy(src, dest).map(|_| ())).with_context(|| {
-        format!(
-            "could not copy {} -> {} after {} attempts",
-            src.display(),
-            dest.display(),
-            FS_RETRIES
-        )
-    })
+    retry_fs(|| fs::copy(src, dest).map(|_| ()))
+        .with_context(|| format!("could not copy {} -> {}", src.display(), dest.display()))
 }
 
 /// Write `bytes` to `path`, retrying transient locks (a stale `.tmp` from a
 /// prior run may still be briefly held by a scanner).
 fn write_bytes_retry(path: &Path, bytes: &[u8]) -> Result<()> {
-    retry_fs(|| fs::write(path, bytes)).with_context(|| {
-        format!(
-            "could not write {} after {} attempts",
-            path.display(),
-            FS_RETRIES
-        )
-    })
+    retry_fs(|| fs::write(path, bytes))
+        .with_context(|| format!("could not write {}", path.display()))
 }
 
 pub fn file_blake3(path: &Path) -> Result<String> {
@@ -265,6 +248,24 @@ mod tests {
             .filter_map(|e| e.ok())
             .any(|e| e.path().extension().is_some_and(|x| x == "tmp"));
         assert!(!tmp_left, "no .tmp should remain");
+    }
+
+    #[test]
+    fn retry_fs_waits_for_locks_only() {
+        // Fails with `code` twice, then succeeds.
+        let run = |code| {
+            let mut calls = 0;
+            let result = retry_fs(|| {
+                calls += 1;
+                if calls < 3 {
+                    return Err(std::io::Error::from_raw_os_error(code));
+                }
+                Ok(())
+            });
+            (calls, result.is_ok())
+        };
+        assert_eq!(run(32), (3, true)); // sharing violation
+        assert_eq!(run(2), (1, false)); // file not found
     }
 
     #[test]

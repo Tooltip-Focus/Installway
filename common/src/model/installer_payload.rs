@@ -28,7 +28,6 @@ pub struct InstallerPayload {
     pub hintway_tenant_id: Option<String>,
     pub from_version: Option<String>,
     pub to_version: String,
-    pub min_installer_version: String,
     pub payload_blake3: String,
     pub manifest: Manifest,
     /// Optional EULA source shown as CommonMark on the License page.

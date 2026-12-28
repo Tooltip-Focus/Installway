@@ -428,14 +428,7 @@ fn default_install_path(payload: &common::model::installer_payload::InstallerPay
         }
     }
     // Else a user-local path, no admin needed.
-    let product = &payload.product;
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(local).join("Programs").join(product);
-    }
-    if let Some(home) = std::env::var_os("USERPROFILE") {
-        return PathBuf::from(home).join(product);
-    }
-    PathBuf::from(format!(r"C:\Users\Public\{}", product))
+    PathBuf::from(common::utils::expand_env(r"%LOCALAPPDATA%\Programs")).join(&payload.product)
 }
 
 /// The folder this product was last installed to, or `None` if never installed

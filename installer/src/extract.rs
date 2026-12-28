@@ -11,7 +11,6 @@ use common::model::manifest::Manifest;
 use common::model::payload_kind::PayloadKind;
 use common::model::plugin_ctx::PluginContext;
 use hdiffpatch_rs::patchers::HDiff;
-use rayon::prelude::*;
 use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -87,37 +86,9 @@ fn safe_rel(rel: &str) -> Result<()> {
     Ok(())
 }
 
-/// Prefix `\\?\` to lift the 260-char `MAX_PATH` limit. Requires an absolute,
-/// backslash-only path, so we normalize first. No-op if already prefixed or
-/// unresolvable.
-fn long_path(p: &Path) -> PathBuf {
-    let s = p.to_string_lossy();
-    if s.starts_with(r"\\?\") {
-        return p.to_path_buf();
-    }
-    let abs = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        match std::env::current_dir() {
-            Ok(cwd) => cwd.join(p),
-            Err(_) => return p.to_path_buf(),
-        }
-    };
-    let norm = abs.to_string_lossy().replace('/', "\\");
-    if norm.starts_with(r"\\") {
-        // UNC: \\server\share -> \\?\UNC\server\share
-        PathBuf::from(format!(r"\\?\UNC\{}", norm.trim_start_matches('\\')))
-    } else {
-        PathBuf::from(format!(r"\\?\{}", norm))
-    }
-}
-
 /// Turn an IO error into a user-friendly message, calling out a full disk.
 fn io_msg(action: &str, path: &Path, e: &std::io::Error) -> String {
-    use std::io::ErrorKind;
-    // ERROR_DISK_FULL = 112, ERROR_HANDLE_DISK_FULL = 39.
-    let raw = e.raw_os_error().unwrap_or(0);
-    if e.kind() == ErrorKind::StorageFull || raw == 112 || raw == 39 {
+    if e.kind() == std::io::ErrorKind::StorageFull {
         format!(
             "The disk became full while {} {}. Free up space and try again.",
             action,
@@ -298,7 +269,7 @@ fn stage_all(ctx: &InstallCtx<'_>, temp: &TempAreas, total_bytes: u64) -> Result
                 common::log::error(format!("rejected path: {e:#}"));
             })?;
 
-            let dest = long_path(&ctx.install_dir.join(rel));
+            let dest = ctx.install_dir.join(rel);
             // Counts `n` more bytes done and shows `rel` as the file in progress.
             let advance = |n: u64| {
                 let now = done.fetch_add(n, Ordering::Relaxed) + n;
@@ -357,7 +328,7 @@ fn plan_deletions(ctx: &InstallCtx<'_>) -> Vec<String> {
             common::log::warn(format!("skipping unsafe deleted_files entry: {}", rel));
             continue;
         }
-        if long_path(&ctx.install_dir.join(rel)).exists() {
+        if ctx.install_dir.join(rel).exists() {
             deleted.push(rel.clone());
         }
     }
@@ -391,18 +362,20 @@ fn plan_deletions(ctx: &InstallCtx<'_>) -> Vec<String> {
     deleted
 }
 
-/// PHASE 2: swap staged content into place and prove it landed intact.
+/// PHASE 2: swap staged content into place.
 ///
 /// Runs inside the journalled transaction the caller opened with
-/// `write_journal`: every failure path rolls the install back to its previous
-/// state before returning, leaving the caller to clear the temp dir. On success
-/// the journal is dropped so recovery won't fire on the next launch.
-fn commit_and_validate(
+/// `write_journal`: a failure rolls the install back to its previous state
+/// before returning, leaving the caller to clear the temp dir. On success the
+/// journal is dropped so recovery won't fire on the next launch.
+///
+/// Nothing is hashed again: `stage_file` checked the content, and the commit
+/// only renames those same files.
+fn commit_all(
     ctx: &InstallCtx<'_>,
     temp: &TempAreas,
     to_commit: &[String],
     deleted: &[String],
-    total_bytes: u64,
 ) -> Result<()> {
     let commit_result = (|| -> Result<()> {
         for rel in to_commit {
@@ -422,143 +395,13 @@ fn commit_and_validate(
         return Err(e).context("install failed and was rolled back");
     }
 
-    if let Err(e) = validate_and_repair(ctx, temp, to_commit, total_bytes) {
-        rollback(&temp.root, &ctx.install_dir, to_commit, deleted);
-        return Err(e);
-    }
-
-    // Validated - drop the journal so recovery won't fire.
+    // Committed - drop the journal so recovery won't fire.
     let _ = fs::remove_file(journal_path(&temp.root));
 
     if !deleted.is_empty() {
-        common::utils::prune_empty_dirs(&long_path(&ctx.install_dir));
+        common::utils::prune_empty_dirs(&ctx.install_dir);
     }
     Ok(())
-}
-
-/// Validate that every staged file landed at its final path.
-///
-/// Full payload bytes were already checked against the manifest's BLAKE3 while
-/// they were streamed to `staged/`; patch output is likewise hashed before it
-/// is accepted. Commit then uses same-volume renames, which move the file
-/// object without copying or rewriting its contents. Re-hashing every final
-/// path here would therefore read the complete install a second time (and
-/// commonly trigger another antivirus scan) without validating any new byte
-/// transformation. Presence, file type and length are the properties that can
-/// change during commit, so keep the cheap checks here. Repairs pass through
-/// `stage_file` again, and `--verify-install` still performs a full content
-/// hash.
-fn validate_and_repair(
-    ctx: &InstallCtx<'_>,
-    temp: &TempAreas,
-    to_commit: &[String],
-    total_bytes: u64,
-) -> Result<()> {
-    let manifest = &ctx.payload.manifest;
-
-    (ctx.on_progress)(
-        total_bytes,
-        total_bytes,
-        &ctx.translator.get("install.progress_verifying"),
-    );
-    common::log::info(format!("validating {} committed file(s)", to_commit.len()));
-    let validation_started = Instant::now();
-    let mut invalid = invalid_committed_files(&ctx.install_dir, manifest, to_commit, &ctx.cancel);
-    common::log::info(format!(
-        "commit validation finished in {}ms",
-        validation_started.elapsed().as_millis()
-    ));
-
-    // A cancel during validation short-circuits the remaining files; the
-    // caller rolls back so the live install returns to its previous version
-    // rather than half-committed.
-    if ctx.cancel.load(Ordering::Relaxed) {
-        common::log::warn("cancelled by user during validation - rolling back");
-        bail!("cancelled by user");
-    }
-
-    // Repair before a full rollback: invalid content is reproducible from the
-    // payload, and rewriting to a fresh location dodges transient glitches.
-    // Backups stay untouched so rollback remains possible.
-    if !invalid.is_empty() {
-        common::log::warn(format!(
-            "{} file(s) failed post-install validation - attempting repair from payload",
-            invalid.len()
-        ));
-        for attempt in 1..=REPAIR_ATTEMPTS {
-            (ctx.on_progress)(
-                total_bytes,
-                total_bytes,
-                &ctx.translator.get("install.progress_repairing"),
-            );
-            if let Err(e) = repair_invalid_files(ctx, temp, &invalid) {
-                common::log::error(format!("repair attempt {} failed: {e:#}", attempt));
-                break;
-            }
-            invalid = invalid_committed_files(&ctx.install_dir, manifest, &invalid, &ctx.cancel);
-            if invalid.is_empty() {
-                common::log::info(format!("repair succeeded on attempt {}", attempt));
-                break;
-            }
-            common::log::warn(format!(
-                "{} file(s) still invalid after repair attempt {}",
-                invalid.len(),
-                attempt
-            ));
-        }
-    }
-
-    // Repair exhausted and files are still invalid - the caller rolls back to the
-    // previous version.
-    if !invalid.is_empty() {
-        common::log::error(format!(
-            "post-install validation failed for {} file(s) after repair - rolling back",
-            invalid.len()
-        ));
-        bail!(
-            "{} installed file(s) failed validation and could not be repaired; \
-             the install was rolled back to the previous version",
-            invalid.len()
-        );
-    }
-    common::log::info(format!("validated {} committed file(s)", to_commit.len()));
-    Ok(())
-}
-
-/// Return committed paths that did not land as a regular file of the manifest
-/// size. Content was already BLAKE3-verified in `stage_file`; commit only
-/// renames that same file object, so a second content pass is redundant.
-fn invalid_committed_files(
-    install_dir: &Path,
-    manifest: &Manifest,
-    committed: &[String],
-    cancel: &AtomicBool,
-) -> Vec<String> {
-    committed
-        .par_iter()
-        .filter_map(|rel| {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-            let issue = match manifest.files.get(rel) {
-                None => Some("missing from manifest".to_string()),
-                Some(entry) => match fs::metadata(long_path(&install_dir.join(rel))) {
-                    Ok(metadata) if !metadata.is_file() => Some("not a regular file".to_string()),
-                    Ok(metadata) if metadata.len() != entry.size => Some(format!(
-                        "wrong size: expected {}, got {}",
-                        entry.size,
-                        metadata.len()
-                    )),
-                    Ok(_) => None,
-                    Err(e) => Some(format!("missing or unreadable: {e}")),
-                },
-            };
-            issue.map(|issue| {
-                common::log::warn(format!("{rel} invalid after commit: {issue}"));
-                rel.clone()
-            })
-        })
-        .collect()
 }
 
 /// A completed [`install`]. `install::run` keeps it alive across its metadata
@@ -649,7 +492,7 @@ pub fn install(ctx: &InstallCtx<'_>) -> Result<Installed> {
         // returns without clearing the temp dir, as it always has.
         write_journal(&temp.root, &to_commit, &deleted)?;
 
-        if let Err(e) = commit_and_validate(ctx, &temp, &to_commit, &deleted, total_bytes) {
+        if let Err(e) = commit_all(ctx, &temp, &to_commit, &deleted) {
             cleanup(&temp.root);
             return Err(e);
         }
@@ -703,10 +546,6 @@ fn is_absent(path: &Path) -> bool {
 /// Tries an in-place patch (against the existing `old` file) first, falls back
 /// to the full file from the archive. Does not touch `old`.
 ///
-/// `old` is normally the live install target (staging), but the repair path
-/// passes the *backup* copy of the previous version instead - both are valid
-/// patch inputs, since the patch was diffed against that previous version.
-///
 /// `on_chunk` receives the byte count of each chunk copied; a patch, applied in
 /// one go, reports the whole file once it is verified. Stops on a cancel.
 fn stage_file(
@@ -719,8 +558,6 @@ fn stage_file(
     on_chunk: &dyn Fn(u64),
 ) -> Result<()> {
     check_cancel(&ctx.cancel)?;
-    // Deep install dir + hash names can exceed MAX_PATH.
-    let staged_path = &long_path(staged_path);
     // Patch path: apply hdiff(old, patch) → staged_path.
     if ctx.payload.kind == PayloadKind::Patch
         && let Some(patch_info) = &entry.patch
@@ -808,7 +645,7 @@ pub(crate) fn check_writable(dir: &Path) -> Result<()> {
             e
         );
     }
-    let probe = long_path(&dir.join(".write_test"));
+    let probe = dir.join(".write_test");
     match File::create(&probe) {
         Ok(_) => {
             let _ = fs::remove_file(&probe);
@@ -855,7 +692,7 @@ fn staging_bytes_needed(install_dir: &Path, manifest: &Manifest) -> u64 {
         .iter()
         .filter(|(rel, entry)| {
             safe_rel(rel).is_ok()
-                && fs::metadata(long_path(&install_dir.join(rel.as_str())))
+                && fs::metadata(install_dir.join(rel.as_str()))
                     .map(|m| m.len() != entry.size)
                     .unwrap_or(true)
         })
@@ -982,10 +819,10 @@ fn move_retry(src: &Path, dest: &Path) -> Result<()> {
 
 /// Back up the existing file (if any) then move the staged file into place.
 fn commit_one(install_dir: &Path, staged_dir: &Path, backup_dir: &Path, rel: &str) -> Result<()> {
-    let dest = long_path(&install_dir.join(rel));
-    let staged = long_path(&staged_dir.join(staged_name(rel)));
+    let dest = install_dir.join(rel);
+    let staged = staged_dir.join(staged_name(rel));
     if dest.exists() {
-        let backup = long_path(&backup_dir.join(staged_name(rel)));
+        let backup = backup_dir.join(staged_name(rel));
         move_retry(&dest, &backup).with_context(|| format!("backup {} before overwrite", rel))?;
     }
     move_retry(&staged, &dest).with_context(|| format!("install {}", rel))?;
@@ -994,9 +831,9 @@ fn commit_one(install_dir: &Path, staged_dir: &Path, backup_dir: &Path, rel: &st
 
 /// Back up then remove an obsolete file (so rollback can restore it).
 fn backup_then_remove(install_dir: &Path, backup_dir: &Path, rel: &str) -> Result<()> {
-    let dest = long_path(&install_dir.join(rel));
+    let dest = install_dir.join(rel);
     if dest.exists() {
-        let backup = long_path(&backup_dir.join(staged_name(rel)));
+        let backup = backup_dir.join(staged_name(rel));
         move_retry(&dest, &backup).with_context(|| format!("backup {} before delete", rel))?;
     }
     Ok(())
@@ -1024,9 +861,9 @@ fn write_journal(temp_dir: &Path, adds: &[String], deletes: &[String]) -> Result
 /// alone. Only when the staged copy is gone (moved into place) is a
 /// backup-less dest a committed new file to remove.
 fn restore_add(install_dir: &Path, staged_dir: &Path, backup_dir: &Path, rel: &str) {
-    let dest = long_path(&install_dir.join(rel));
-    let backup = long_path(&backup_dir.join(staged_name(rel)));
-    let staged = long_path(&staged_dir.join(staged_name(rel)));
+    let dest = install_dir.join(rel);
+    let backup = backup_dir.join(staged_name(rel));
+    let staged = staged_dir.join(staged_name(rel));
     if backup.exists() {
         if let Err(e) = move_retry(&backup, &dest) {
             common::log::error(format!("rollback restore failed for {}: {e:#}", rel));
@@ -1039,8 +876,8 @@ fn restore_add(install_dir: &Path, staged_dir: &Path, backup_dir: &Path, rel: &s
 /// Restore one delete: put the backup back if the delete was committed;
 /// otherwise the live file was never touched.
 fn restore_delete(install_dir: &Path, backup_dir: &Path, rel: &str) {
-    let dest = long_path(&install_dir.join(rel));
-    let backup = long_path(&backup_dir.join(staged_name(rel)));
+    let dest = install_dir.join(rel);
+    let backup = backup_dir.join(staged_name(rel));
     if backup.exists()
         && let Err(e) = move_retry(&backup, &dest)
     {
@@ -1462,45 +1299,6 @@ fn cleanup(temp_dir: &Path) {
     common::utils::remove_dir_retry(temp_dir);
 }
 
-/// Repair passes over the invalid set before falling back to a full rollback.
-const REPAIR_ATTEMPTS: usize = 2;
-
-/// Re-stage each invalid file from the payload and move it back into place,
-/// leaving the backups intact so rollback stays possible. Patch entries are
-/// re-applied against the backed-up previous version; full/new files come from
-/// `full/<rel>` in the archive. Stops on a cancel, like staging.
-fn repair_invalid_files(ctx: &InstallCtx<'_>, temp: &TempAreas, invalid: &[String]) -> Result<()> {
-    invalid
-        .par_iter()
-        .map_init(
-            || PayloadArchive::open(ctx.archive_bytes),
-            |archive, rel| -> Result<()> {
-                let Some(entry) = ctx.payload.manifest.files.get(rel) else {
-                    return Ok(());
-                };
-                let archive = archive.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
-
-                // Patch input = the backup from commit time. Absent for new
-                // files, which ship in full and fall through to the archive.
-                let old = long_path(&temp.backup.join(staged_name(rel)));
-                let staged_path = temp.staged.join(staged_name(rel));
-                let _ = fs::remove_file(&staged_path);
-                // The repair shows "Repairing...", not per-file progress.
-                stage_file(ctx, archive, rel, entry, &old, &staged_path, &|_| {})
-                    .with_context(|| format!("re-stage {} for repair", rel))?;
-
-                // Overwrite the corrupt file; backup left intact for rollback.
-                let dest = long_path(&ctx.install_dir.join(rel));
-                let staged = long_path(&staged_path);
-                move_retry(&staged, &dest).with_context(|| format!("repair-install {}", rel))?;
-                common::log::info(format!("repaired {}", rel));
-                Ok(())
-            },
-        )
-        .collect::<Result<Vec<()>>>()
-        .map(|_| ())
-}
-
 /// Diagnostic: re-hash every installed file and report missing / corrupted
 /// files. `data_dir` holds the manifest + info (per-user data dir); the actual
 /// files are checked under `info.install_dir` (the app folder). Returns `Err`
@@ -1524,7 +1322,7 @@ pub fn verify_install(data_dir: &Path) -> Result<()> {
             println!("SKIP  {} (unsafe path)", rel);
             continue;
         }
-        let path = long_path(&app_dir.join(rel));
+        let path = app_dir.join(rel);
         if !path.exists() {
             println!("MISSING  {}", rel);
             missing += 1;
@@ -1598,43 +1396,6 @@ mod tests {
             |_, &n| n,
         );
         assert_eq!(results, (0..1000u64).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn commit_validation_checks_presence_type_and_size_without_rehashing() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("ok.bin"), b"1234").unwrap();
-        fs::write(dir.path().join("wrong-size.bin"), b"12").unwrap();
-        fs::create_dir(dir.path().join("directory.bin")).unwrap();
-
-        let mut manifest = Manifest::fallback("1.0", None);
-        for rel in ["ok.bin", "wrong-size.bin", "directory.bin", "missing.bin"] {
-            manifest.files.insert(rel.into(), feat_entry(None, 4));
-        }
-        let committed = manifest.files.keys().cloned().collect::<Vec<_>>();
-        let mut invalid =
-            invalid_committed_files(dir.path(), &manifest, &committed, &AtomicBool::new(false));
-        invalid.sort();
-
-        assert_eq!(invalid, ["directory.bin", "missing.bin", "wrong-size.bin"]);
-    }
-
-    #[test]
-    fn commit_validation_honours_cancellation() {
-        let mut manifest = Manifest::fallback("1.0", None);
-        manifest
-            .files
-            .insert("missing.bin".into(), feat_entry(None, 1));
-
-        assert!(
-            invalid_committed_files(
-                Path::new("unused"),
-                &manifest,
-                &["missing.bin".into()],
-                &AtomicBool::new(true),
-            )
-            .is_empty()
-        );
     }
 
     #[test]
@@ -1771,31 +1532,6 @@ mod tests {
         assert_eq!(fs::read(app.join("upd.txt")).unwrap(), b"LIVE");
         assert_eq!(fs::read(app.join("gone.txt")).unwrap(), b"KEEP");
         assert!(!temp.exists());
-    }
-
-    // A file with invalid post-commit metadata is rewritten from the payload
-    // instead of triggering a rollback.
-    #[test]
-    fn repair_rewrites_invalid_file_from_payload() {
-        let base = tempfile::tempdir().unwrap();
-        let app = base.path().join("app");
-        let good: &[u8] = b"GOOD-CONTENT";
-        let files: &[(&str, &[u8])] = &[("foo.txt", good)];
-        let payload = full_payload(files);
-        let payload_bytes = payload_with(files);
-        let ctx = ctx_for(&app, &payload, &payload_bytes);
-        let temp = TempAreas::prepare(&app).unwrap();
-
-        // Committed file landed corrupt; manifest expects the good content.
-        fs::write(app.join("foo.txt"), b"CORRUPTED").unwrap();
-        let manifest = &payload.manifest;
-        let invalid = invalid_committed_files(&app, manifest, &["foo.txt".into()], &ctx.cancel);
-        assert_eq!(invalid, vec!["foo.txt".to_string()]);
-
-        repair_invalid_files(&ctx, &temp, &invalid).unwrap();
-
-        assert!(invalid_committed_files(&app, manifest, &invalid, &ctx.cancel).is_empty());
-        assert_eq!(fs::read(app.join("foo.txt")).unwrap(), good);
     }
 
     fn bytes_hash(b: &[u8]) -> String {
@@ -2086,8 +1822,25 @@ mod tests {
         );
     }
 
+    // Paths past the 260-char MAX_PATH limit install and update like any
+    // other: std lifts the limit itself.
+    #[test]
+    fn install_handles_paths_over_max_path() {
+        let d = tempfile::tempdir().unwrap();
+        let app = d.path().join("a".repeat(120)).join("b".repeat(120));
+        let rel = format!("{}/app.exe", "c".repeat(120));
+        assert!(app.join(&rel).as_os_str().len() > 360);
+
+        for content in [b"OLD".as_slice(), b"NEW"] {
+            let files: &[(&str, &[u8])] = &[(&rel, content)];
+            drop(install_quiet(&app, &full_payload(files), &payload_with(files)).unwrap());
+            assert_eq!(fs::read(app.join(&rel)).unwrap(), content);
+        }
+        assert!(!app.join(".installer_tmp").exists());
+    }
+
     // Re-running over an identical install hash-skips every file, so the commit
-    // phase is never entered: no "Finalizing..." / "Verifying..." progress.
+    // phase is never entered: no "Finalizing..." progress.
     #[test]
     fn install_up_to_date_skips_commit_phase() {
         let d = tempfile::tempdir().unwrap();
@@ -2111,7 +1864,6 @@ mod tests {
 
         let msgs = messages(&log);
         assert!(!msgs.iter().any(|m| m == "Finalizing..."));
-        assert!(!msgs.iter().any(|m| m == "Verifying..."));
         assert_eq!(fs::read(app.join("a.txt")).unwrap(), b"SAME");
     }
 
