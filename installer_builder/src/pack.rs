@@ -249,7 +249,6 @@ fn sign_payload(
         product: args.product.clone(),
         product_id: args.product_id.clone(),
         publisher: args.publisher.clone(),
-        hintway_tenant_id: args.opts.hintway_tenant_id.clone(),
         from_version: args.opts.from_version.clone(),
         to_version: args.to_version.clone(),
         payload_blake3: bytes_blake3(archive_bytes),
@@ -301,7 +300,6 @@ fn resolve_stub(args: &PackArgs, pub_key_hex: Option<&str>) -> Result<PathBuf> {
                 "INSTALLER_PUB_KEY",
                 pub_key_hex.expect("pub_key_hex set in toolchain mode"),
             )),
-            args.opts.hintway_tenant_id.as_ref().map(|_| "hintway"),
             args.opts.reuse_stub,
         ),
     }
@@ -353,13 +351,7 @@ fn prepare_uninstaller(args: &PackArgs, icons: Option<&ExeIcons>) -> Result<Vec<
             }
             p.clone()
         }
-        None => cargo_build_release(
-            "uninstaller",
-            "uninstall.exe",
-            None,
-            args.opts.hintway_tenant_id.as_ref().map(|_| "hintway"),
-            args.opts.reuse_stub,
-        )?,
+        None => cargo_build_release("uninstaller", "uninstall.exe", None, args.opts.reuse_stub)?,
     };
 
     let staging = tempfile::tempdir().context("create uninstaller staging dir")?;

@@ -3,8 +3,6 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(feature = "hintway")]
-mod analytics;
 mod archive;
 mod elevation;
 mod extract;
@@ -101,17 +99,7 @@ fn main() -> ExitCode {
     // modal.
     let console_mode = cli.silent || cli.verify || cli.verify_install;
 
-    let result = run(cli);
-
-    #[cfg(feature = "hintway")]
-    {
-        if let Err(e) = &result {
-            analytics::error(analytics::classify_error(e));
-        }
-        analytics::shutdown();
-    }
-
-    let iw_exit_code: IwExitCode = match result {
+    let iw_exit_code: IwExitCode = match run(cli) {
         Ok(exit) => exit,
         Err(e) => {
             if console_mode {
@@ -175,63 +163,17 @@ fn run(cli: Cli) -> Result<IwExitCode> {
     let mut loaded = payload::load_and_verify()?;
     let launch = cli.launch;
 
-    // Determine analytics context now that payload is loaded (version + operation known).
-    #[cfg(feature = "hintway")]
-    let (hintway_tenant_id, hintway_version, hintway_operation, hintway_lang) = {
-        let already = previous_install_dir(&loaded.payload).is_some();
-        let op = match (&loaded.payload.kind, already) {
-            (common::model::payload_kind::PayloadKind::Patch, _)
-            | (common::model::payload_kind::PayloadKind::Full, true) => "update",
-            _ => "install",
-        };
-        (
-            loaded.payload.hintway_tenant_id.as_deref(),
-            loaded.payload.to_version.as_str(),
-            op,
-            translator.lang(),
-        )
-    };
-
     // Compact auto-start update UI (app-triggered self-update): no license,
     // path picker or buttons - just icon + progress.
     if cli.minimal {
         // Path resolved before `loaded` is moved into the UI: CLI positional,
         // then `INSTALLWAY_PATH`, then the per-app default.
         let path = resolve_install_path(cli.install_dir.as_deref(), &loaded.payload);
-        #[cfg(feature = "hintway")]
-        analytics::init(
-            hintway_tenant_id,
-            hintway_version,
-            hintway_operation,
-            "minimal",
-            if common::paths::is_machine_location(&path) {
-                "admin"
-            } else {
-                "user"
-            },
-            hintway_lang,
-            ui::backend_name(),
-        );
         return ui::run_minimal(loaded, path, launch).map(|()| IwExitCode::Success);
     }
 
     if cli.silent {
         let path = resolve_install_path(cli.install_dir.as_deref(), &loaded.payload);
-        #[cfg(feature = "hintway")]
-        analytics::init(
-            hintway_tenant_id,
-            hintway_version,
-            hintway_operation,
-            "silent",
-            if common::paths::is_machine_location(&path) {
-                "admin"
-            } else {
-                "user"
-            },
-            hintway_lang,
-            // Silent draws nothing, so probing a UI backend would be misleading.
-            "none",
-        );
         return run_silent(loaded, path, launch, translator).map(|()| IwExitCode::Success);
     }
 
@@ -298,38 +240,12 @@ fn run(cli: Cli) -> Result<IwExitCode> {
         loaded.payload.skip_path = false;
     }
 
-    #[cfg(feature = "hintway")]
-    analytics::init(
-        hintway_tenant_id,
-        hintway_version,
-        hintway_operation,
-        "interactive",
-        "unknown",
-        hintway_lang,
-        ui::backend_name(),
-    );
-
-    // Save before `loaded` is moved into the UI call below.
-    #[cfg(feature = "hintway")]
-    let loaded_publisher = loaded.payload.publisher.clone();
-    #[cfg(feature = "hintway")]
-    let loaded_product_id = loaded.payload.product_id.clone();
-
     // Extract any `ui = true` plugin DLLs for the wizard to query step by step.
     let self_exe = std::env::current_exe()?;
     let ui_plugins =
         extract::extract_ui_plugins(&loaded.payload, &default_path, &self_exe, loaded.archive());
 
     ui::run_wizard(loaded, default_path, launch, already_installed, ui_plugins)?;
-
-    // Privilege is determined inside the UI (path chosen by user + UAC).
-    // Read it from the written installer_info.json so app_exit carries the real value.
-    #[cfg(feature = "hintway")]
-    if let Some((_, info)) =
-        extract::prior_install_info_by_ids(&loaded_publisher, &loaded_product_id)
-    {
-        analytics::set_privilege(info.requires_admin);
-    }
 
     Ok(IwExitCode::Success)
 }

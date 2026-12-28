@@ -62,10 +62,6 @@ pub struct PackOptions {
     #[arg(long)]
     pub publisher: Option<String>,
 
-    // Config-file only.
-    #[arg(skip)]
-    pub hintway_tenant_id: Option<String>,
-
     /// New version string (e.g. "1.0.1").
     #[arg(long)]
     pub to_version: Option<String>,

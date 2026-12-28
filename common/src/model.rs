@@ -64,7 +64,6 @@ mod tests {
         let p: InstallerPayload = serde_json::from_str(j).unwrap();
         assert_eq!(p.publisher, "");
         assert_eq!(p.product_id, "");
-        assert!(p.hintway_tenant_id.is_none());
         assert!(!p.force_reinstall);
         assert!(!p.purge_unknown_files);
         assert_eq!(p.install_dir_restriction, InstallDirRestriction::Enforce);
@@ -88,7 +87,6 @@ mod tests {
         let i: InstallInfo = serde_json::from_str(j).unwrap();
         assert_eq!(i.publisher, "");
         assert_eq!(i.product_id, "");
-        assert!(i.hintway_tenant_id.is_none());
         assert!(i.associations.is_empty());
         assert!(i.shortcuts.is_empty());
         assert_eq!(i.uninstall_dir_policy, UninstallDirPolicy::Purge);
@@ -124,7 +122,6 @@ mod tests {
         let mut p = InstallerPayload {
             product_id: "P_id".into(),
             publisher: "Pub".into(),
-            hintway_tenant_id: Some("tenant-123".into()),
             from_version: Some("1.0".into()),
             associations: vec![FileAssoc {
                 ext: ".x".into(),
@@ -171,7 +168,6 @@ mod tests {
         let back: InstallerPayload = serde_json::from_str(&s).unwrap();
         assert_eq!(back.publisher, "Pub");
         assert_eq!(back.product_id, "P_id");
-        assert_eq!(back.hintway_tenant_id.as_deref(), Some("tenant-123"));
         assert_eq!(
             back.license_texts.get("fr").map(String::as_str),
             Some("Licence")

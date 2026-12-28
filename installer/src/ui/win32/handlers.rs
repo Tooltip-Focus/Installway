@@ -464,12 +464,8 @@ unsafe fn commit_install(hwnd: HWND) {
             common::log::info("install cancelled by user");
             helpers::post(hwnd_isize, WM_APP_CANCELLED);
         } else if e.is::<crate::extract::PermissionDeniedError>() {
-            #[cfg(feature = "hintway")]
-            crate::analytics::error("permission_denied");
             push_perm_error(hwnd_isize, ctx.install_dir, ctx.plugin_inputs);
         } else {
-            #[cfg(feature = "hintway")]
-            crate::analytics::error(crate::analytics::classify_error(&e));
             push_error(hwnd_isize, &format!("{e:#}"));
         }
     });
@@ -595,14 +591,8 @@ pub(super) fn start_elevated_install(
             },
         );
         match result {
-            Ok(()) => {
-                #[cfg(feature = "hintway")]
-                crate::analytics::stage("done");
-                helpers::post(hwnd_isize, WM_APP_DONE);
-            }
+            Ok(()) => helpers::post(hwnd_isize, WM_APP_DONE),
             Err(e) if e.is::<crate::elevation::UacCancelledError>() => {
-                #[cfg(feature = "hintway")]
-                crate::analytics::error("elevation_cancelled");
                 let ptr = Box::into_raw(Box::new(payload.path)) as isize;
                 let _ = unsafe {
                     PostMessageW(
@@ -613,11 +603,7 @@ pub(super) fn start_elevated_install(
                     )
                 };
             }
-            Err(e) => {
-                #[cfg(feature = "hintway")]
-                crate::analytics::error(crate::analytics::classify_error(&e));
-                push_error(hwnd_isize, &format!("{e:#}"));
-            }
+            Err(e) => push_error(hwnd_isize, &format!("{e:#}")),
         }
     });
 }

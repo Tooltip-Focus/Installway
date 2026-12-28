@@ -22,10 +22,6 @@ pub struct InstallerPayload {
     /// and the Add/Remove Programs "Publisher" field.
     #[serde(default)]
     pub publisher: String,
-    /// Hintway tenant UUID.
-    /// Ignored by binaries built without the `hintway` feature.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hintway_tenant_id: Option<String>,
     pub from_version: Option<String>,
     pub to_version: String,
     pub payload_blake3: String,

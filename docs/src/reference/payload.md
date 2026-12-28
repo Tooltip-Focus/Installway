@@ -37,7 +37,6 @@ serializer-determinism trap.
 | `product` | `String` | Display name. |
 | `product_id` | `String` | Registry-safe id: Uninstall key, ProgIDs, data folder, upgrade detection. |
 | `publisher` | `String` | Uninstall data folder and the Apps "Publisher" field. |
-| `hintway_tenant_id` | `Option<String>` | Hintway tenant UUID configured at pack time. |
 | `from_version` | `Option<String>` | Set for patches; pins the target version. |
 | `to_version` | `String` | |
 | `payload_blake3` | `String` | BLAKE3 of the payload archive, re-verified before extraction. |
@@ -112,11 +111,10 @@ self-verifies that pairing at build time.
 ## InstallInfo
 
 Persisted to `<data-dir>\installer_info.json` by the installer and read by
-the uninstaller. It holds `product`, `product_id`, `publisher`,
-`hintway_tenant_id`, `version`, `install_dir`, `installed_at_unix`,
-`registry_key` (equal to `product_id`), `exe`, the `associations`, the
-resolved `shortcuts`, the resolved `registry` entries to remove,
-`requires_admin` (which drives the `HKLM` and
+the uninstaller. It holds `product`, `product_id`, `publisher`, `version`,
+`install_dir`, `installed_at_unix`, `registry_key` (equal to `product_id`),
+`exe`, the `associations`, the resolved `shortcuts`, the resolved `registry`
+entries to remove, `requires_admin` (which drives the `HKLM` and
 `%ProgramData%` versus `HKCU` and `%LOCALAPPDATA%` choice), `features`,
 the active feature packs, `uninstall_dir_policy`, and `created_dirs`, the
 absolute paths of the folders the installer created. The next upgrade reads

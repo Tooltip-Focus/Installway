@@ -28,7 +28,6 @@
 # Shipping
 
 - [Authenticode signing](packaging/signing.md)
-- [Install analytics](building/hintway.md)
 
 # Installing and uninstalling
 

@@ -37,14 +37,9 @@ Contents
     installer_builder.exe   the packer
     installer.exe           installer stub
     uninstall.exe           uninstaller
-    installer-hintway.exe   installer stub with Hintway install analytics
-    uninstall-hintway.exe   uninstaller with Hintway install analytics
     hdiffz.exe              binary diff tool, for patch installers
     priv.key, pub.key       the kit's shared signing key pair
     pack.ps1, pack.cmd      wrappers around `installer_builder pack`
-
-pack.ps1 picks the Hintway pair when the config sets `hintway_tenant_id`,
-the plain pair otherwise.
 
 
 Security: shared key

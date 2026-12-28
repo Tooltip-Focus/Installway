@@ -58,11 +58,7 @@ impl std::fmt::Display for FinalizeFailed {
 /// metadata. The per-folder lock is held across both, so a concurrent run
 /// cannot interleave. A metadata error carries [`FinalizeFailed`].
 pub fn run(ctx: &InstallCtx<'_>, uninstaller_bytes: &[u8]) -> Result<()> {
-    #[cfg(feature = "hintway")]
-    crate::analytics::stage("extract");
     let installed = crate::extract::install(ctx)?;
-    #[cfg(feature = "hintway")]
-    crate::analytics::stage("finalize");
     finalize(
         &ctx.install_dir,
         ctx.payload,
@@ -72,10 +68,7 @@ pub fn run(ctx: &InstallCtx<'_>, uninstaller_bytes: &[u8]) -> Result<()> {
         ctx.requires_admin,
         &installed.created_dirs,
     )
-    .context(FinalizeFailed)?;
-    #[cfg(feature = "hintway")]
-    crate::analytics::stage("done");
-    Ok(())
+    .context(FinalizeFailed)
 }
 
 /// Write the uninstaller + metadata to a data folder outside the app directory
@@ -137,7 +130,6 @@ fn finalize(
         product: payload.product.clone(),
         product_id: payload.product_id.clone(),
         publisher: payload.publisher.clone(),
-        hintway_tenant_id: payload.hintway_tenant_id.clone(),
         version: payload.to_version.clone(),
         install_dir: install_dir.to_string_lossy().into_owned(),
         installed_at_unix: SystemTime::now()

@@ -30,15 +30,6 @@ pub fn tr() -> common::i18n::Translator {
     T.with(|slot| *slot.borrow())
 }
 
-#[cfg(feature = "hintway")]
-pub fn backend_name() -> &'static str {
-    if winui_support::available() {
-        "winui"
-    } else {
-        "win32"
-    }
-}
-
 #[derive(Clone)]
 pub struct UninstallParams {
     pub title: String,
