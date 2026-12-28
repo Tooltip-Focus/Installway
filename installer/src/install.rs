@@ -159,7 +159,7 @@ fn finalize(
 
     // Extract the plugin DLLs into the data dir so the uninstaller (and the
     // post-install phase below) can run them.
-    write_plugin_dlls(&data_dir, payload, archive_bytes)?;
+    crate::extract::extract_plugins(archive_bytes, &payload.plugins, &data_dir)?;
 
     // Register the Add/Remove Programs entry. Uses the in-memory `info`, not
     // the json file, so the json can safely be written last.
@@ -272,24 +272,6 @@ fn merge_created_dirs(
     dirs.sort_by_cached_key(|d| key(d));
     dirs.dedup_by_key(|d| key(d));
     dirs
-}
-
-/// Extract every plugin DLL from the payload archive into `<data_dir>/plugins/`.
-fn write_plugin_dlls(
-    data_dir: &Path,
-    payload: &InstallerPayload,
-    archive_bytes: &[u8],
-) -> Result<()> {
-    if payload.plugins.is_empty() {
-        return Ok(());
-    }
-    let archive = crate::archive::PayloadArchive::open(archive_bytes)?;
-    for p in &payload.plugins {
-        let buf = archive.read_entry(&p.file)?;
-        // `p.file` is `plugins/<name>.dll`, relative to the data dir.
-        common::utils::write_atomic(&data_dir.join(&p.file), &buf)?;
-    }
-    Ok(())
 }
 
 /// Run the post-install plugins (from the data dir) in isolated child processes.
@@ -555,11 +537,8 @@ fn register_uninstall(
     machine: bool,
     install_bytes: u64,
 ) -> Result<()> {
-    use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE,
-        RegCloseKey, RegCreateKeyExW,
-    };
-    use windows::core::PCWSTR;
+    use common::registry::{close, create_registry_key, set_sz, set_value};
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD};
 
     let root = if machine {
         HKEY_LOCAL_MACHINE
@@ -570,111 +549,41 @@ fn register_uninstall(
         r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{}",
         info.registry_key
     );
-    let sub_w = wide(&sub);
+    let hkey = create_registry_key(root, &sub).context("RegCreateKeyEx failed")?;
 
-    unsafe {
-        let mut hkey = HKEY::default();
-        RegCreateKeyExW(
-            root,
-            PCWSTR(sub_w.as_ptr()),
-            None,
-            PCWSTR::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            None,
-            &mut hkey,
-            None,
-        )
-        .ok()
-        .context("RegCreateKeyEx failed")?;
-
-        set_sz_logged(hkey, "DisplayName", &info.product);
-        set_sz_logged(hkey, "DisplayVersion", &info.version);
-        set_sz_logged(
-            hkey,
-            "UninstallString",
-            &format!("\"{}\"", uninstaller_path.display()),
-        );
-        set_sz_logged(
-            hkey,
-            "QuietUninstallString",
-            &format!("\"{}\" --silent", uninstaller_path.display()),
-        );
-        set_sz_logged(hkey, "InstallLocation", &info.install_dir);
-        set_sz_logged(hkey, "Publisher", &info.publisher);
-        set_sz_logged(
-            hkey,
+    // The app's own exe carries the product icon; the uninstaller exe is the
+    // fallback when the build declares no exe.
+    let icon = match info.exe.as_deref().map(str::trim) {
+        Some(exe) if !exe.is_empty() => Path::new(&info.install_dir)
+            .join(exe)
+            .to_string_lossy()
+            .replace('/', "\\"),
+        _ => uninstaller_path.to_string_lossy().into_owned(),
+    };
+    let uninstall = format!("\"{}\"", uninstaller_path.display());
+    for (name, value) in [
+        ("DisplayName", info.product.as_str()),
+        ("DisplayVersion", &info.version),
+        ("UninstallString", &uninstall),
+        ("QuietUninstallString", &format!("{uninstall} --silent")),
+        ("InstallLocation", &info.install_dir),
+        ("Publisher", &info.publisher),
+        (
             "InstallDate",
             &install_date_yyyymmdd(info.installed_at_unix),
-        );
-        // The app's own exe carries the product icon; the uninstaller exe is
-        // the fallback when the build declares no exe.
-        let icon = if let Some(exe_name) = info
-            .exe
-            .as_deref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-        {
-            Path::new(&info.install_dir)
-                .join(exe_name)
-                .to_string_lossy()
-                .replace('/', "\\")
-        } else {
-            uninstaller_path.to_string_lossy().into_owned()
-        };
-        set_sz_logged(hkey, "DisplayIcon", &icon);
-        set_sz_logged(hkey, "NoModify", "1");
-        set_sz_logged(hkey, "NoRepair", "1");
-        let est_kb = (install_bytes / 1024) as u32;
-        if est_kb > 0 {
-            set_dword_logged(hkey, "EstimatedSize", est_kb);
-        }
-
-        let _ = RegCloseKey(hkey);
+        ),
+        ("DisplayIcon", &icon),
+        ("NoModify", "1"),
+        ("NoRepair", "1"),
+    ] {
+        set_sz(hkey, name, value);
     }
+    let est_kb = (install_bytes / 1024) as u32;
+    if est_kb > 0 {
+        set_value(hkey, "EstimatedSize", REG_DWORD, &est_kb.to_le_bytes());
+    }
+    close(hkey);
     Ok(())
-}
-
-unsafe fn set_sz(
-    hkey: windows::Win32::System::Registry::HKEY,
-    name: &str,
-    value: &str,
-) -> Result<()> {
-    use windows::Win32::System::Registry::{REG_SZ, RegSetValueExW};
-    use windows::core::PCWSTR;
-    let n = wide(name);
-    let v = wide(value);
-    let bytes: Vec<u8> = v.iter().flat_map(|u| u.to_le_bytes()).collect();
-    unsafe { RegSetValueExW(hkey, PCWSTR(n.as_ptr()), None, REG_SZ, Some(&bytes)) }
-        .ok()
-        .with_context(|| format!("RegSetValueEx({name}) failed"))
-}
-
-/// `set_sz`, but logs (instead of silently dropping) a failure to write one
-/// Add/Remove Programs field. One missing field shouldn't abort registration -
-/// but a support engineer staring at a half-empty entry needs to know why.
-fn set_sz_logged(hkey: windows::Win32::System::Registry::HKEY, name: &str, value: &str) {
-    if let Err(e) = unsafe { set_sz(hkey, name, value) } {
-        common::log::warn(format!("registry: could not set {name}: {e:#}"));
-    }
-}
-
-fn set_dword_logged(hkey: windows::Win32::System::Registry::HKEY, name: &str, value: u32) {
-    use windows::Win32::System::Registry::{REG_DWORD, RegSetValueExW};
-    use windows::core::PCWSTR;
-    let n = wide(name);
-    let r = unsafe {
-        RegSetValueExW(
-            hkey,
-            PCWSTR(n.as_ptr()),
-            None,
-            REG_DWORD,
-            Some(&value.to_le_bytes()),
-        )
-    };
-    if r.is_err() {
-        common::log::warn(format!("registry: could not set {name}"));
-    }
 }
 
 fn install_date_yyyymmdd(unix: i64) -> String {

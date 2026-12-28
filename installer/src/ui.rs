@@ -9,10 +9,10 @@ pub mod win32;
 pub mod winui;
 mod wizard_engine;
 
+use crate::payload::LoadedPayload;
 use anyhow::{Result, bail};
 #[cfg(debug_assertions)]
 use common::model::install_dir_restriction::InstallDirRestriction;
-#[cfg(debug_assertions)]
 use common::model::installer_payload::InstallerPayload;
 #[cfg(debug_assertions)]
 use common::model::launch_option::LaunchOption;
@@ -25,54 +25,74 @@ use common::model::plugin_page::PluginInputs;
 use common::model::plugin_page::PluginPage;
 use common::model::plugin_widget::PluginWidget;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 #[cfg(feature = "hintway")]
 pub fn backend_name() -> &'static str {
     if winui::available() { "winui" } else { "win32" }
 }
 
+/// What the UI was started with; set once, before its window opens.
+struct Config {
+    loaded: LoadedPayload,
+    /// Where the Choose page starts, and the target when it is skipped.
+    default_path: PathBuf,
+    launch: bool,
+    skip_license: bool,
+    skip_path: bool,
+}
+
+static CONFIG: OnceLock<Config> = OnceLock::new();
+
+fn config() -> &'static Config {
+    CONFIG.get().expect("set before the window opens")
+}
+
+fn payload() -> &'static InstallerPayload {
+    &config().loaded.payload
+}
+
+fn tr() -> common::i18n::Translator {
+    common::i18n::Translator::for_lang(common::i18n::current_lang())
+}
+
 pub fn run_wizard(
-    loaded: crate::payload::LoadedPayload,
+    loaded: LoadedPayload,
     default_path: PathBuf,
     launch: bool,
     already_installed: bool,
-    translator: common::i18n::Translator,
     ui_plugins: Option<crate::extract::UiPlugins>,
 ) -> Result<()> {
-    // Probed before the payload moves: it is not clonable, so the Win32 fallback
-    // needs it back untouched.
-    if winui::available() {
-        winui::run(
-            loaded,
-            default_path,
-            launch,
-            already_installed,
-            translator,
-            ui_plugins,
-        )?;
-        return Ok(());
-    }
-    win32::run(
-        loaded,
+    let _ = CONFIG.set(Config {
         default_path,
         launch,
-        already_installed,
-        translator,
-        ui_plugins,
-    )
+        skip_license: loaded.payload.skip_license,
+        // An existing install fixes the target folder: a patch must land there
+        // and a reinstall must not make a second copy. So Choose is always
+        // skipped then; `default_path` is already the prior folder.
+        skip_path: loaded.payload.skip_path || already_installed,
+        loaded,
+    });
+    if winui::available() {
+        winui::run(ui_plugins)
+    } else {
+        win32::run(ui_plugins)
+    }
 }
 
-pub fn run_minimal(
-    loaded: crate::payload::LoadedPayload,
-    install_dir: PathBuf,
-    launch: bool,
-    translator: common::i18n::Translator,
-) -> Result<()> {
+pub fn run_minimal(loaded: LoadedPayload, install_dir: PathBuf, launch: bool) -> Result<()> {
+    let _ = CONFIG.set(Config {
+        loaded,
+        default_path: install_dir,
+        launch,
+        skip_license: true,
+        skip_path: true,
+    });
     if winui::available() {
-        winui::run_minimal(loaded, install_dir, launch, translator)?;
-        return Ok(());
+        winui::run_minimal()
+    } else {
+        minimal::run()
     }
-    minimal::run(loaded, install_dir, launch, translator)
 }
 
 /// A payload-relative path the way Windows shows one (`bin\app.exe`). The
@@ -86,26 +106,27 @@ pub(crate) fn display_path(rel: &str) -> String {
 #[cfg(debug_assertions)]
 pub(crate) const SAMPLE_FILE: &str = "resources/app/node_modules/@company/design-system/dist/components/data-grid/locales/fr-FR/messages.json";
 
-/// Dev-only: render one view with sample data.
+/// Dev-only: render one view with sample data. A `-win32` suffix picks the
+/// native renderer, to compare both where WinUI is available.
 #[cfg(debug_assertions)]
-pub fn preview(view: &str, translator: common::i18n::Translator) -> Result<()> {
-    // Let developers compare both native renderers on machines where WinUI is
-    // available without changing the production backend selection.
-    if let Some(view) = view.strip_suffix("-win32") {
-        return if view == "minimal" {
-            minimal::preview(translator)
-        } else {
-            win32::preview(view, translator)
-        };
-    }
-    if winui::available() {
-        winui::preview(view, translator)?;
-        return Ok(());
-    }
-    if view == "minimal" {
-        minimal::preview(translator)
+pub fn preview(view: &str) -> Result<()> {
+    let (view, winui) = match view.strip_suffix("-win32") {
+        Some(view) => (view, false),
+        None => (view, winui::available()),
+    };
+    let _ = CONFIG.set(Config {
+        loaded: LoadedPayload::preview(sample_payload(view))?,
+        default_path: r"C:\Program Files\Sample App".into(),
+        launch: true,
+        skip_license: false,
+        skip_path: false,
+    });
+    if winui {
+        winui::preview(view)
+    } else if view == "minimal" {
+        minimal::preview()
     } else {
-        win32::preview(view, translator)
+        win32::preview(view)
     }
 }
 
@@ -236,7 +257,7 @@ pub fn headless_plugin_inputs(
 /// signed installer payload. `view` may contain `patch` to preview the patch
 /// subheader; otherwise a full install is described.
 #[cfg(debug_assertions)]
-pub(crate) fn sample_payload(view: &str) -> InstallerPayload {
+fn sample_payload(view: &str) -> InstallerPayload {
     let is_patch = view.contains("patch");
     InstallerPayload {
         kind: if is_patch {
@@ -300,6 +321,77 @@ pub(crate) fn sample_payload(view: &str) -> InstallerPayload {
         registry: Vec::new(),
         plugins: Vec::new(),
         active_features: Vec::new(),
+    }
+}
+
+/// Dev-only: a canned page exercises the dynamic renderer with no real plugin.
+#[cfg(debug_assertions)]
+fn sample_step() -> common::model::page_step::PageStep {
+    use common::model::choice_option::ChoiceOption;
+    use common::model::choice_style::ChoiceStyle;
+
+    PageStep::Page {
+        page: PluginPage {
+            id: "region".into(),
+            title: "Choose your country".into(),
+            subtitle: "Sample plugin page (preview)".into(),
+            widgets: vec![
+                PluginWidget::Label {
+                    id: String::new(),
+                    text: "Where will you use this app?".into(),
+                },
+                PluginWidget::SingleChoice {
+                    id: "country".into(),
+                    label: "Country".into(),
+                    options: vec![
+                        ChoiceOption {
+                            label: "France".into(),
+                            value: "FR".into(),
+                        },
+                        ChoiceOption {
+                            label: "DOM-TOM".into(),
+                            value: "DOM".into(),
+                        },
+                        ChoiceOption {
+                            label: "Other".into(),
+                            value: "XX".into(),
+                        },
+                    ],
+                    style: ChoiceStyle::Radio,
+                    default: "FR".into(),
+                    required: true,
+                },
+                PluginWidget::Text {
+                    id: "license".into(),
+                    label: "License key".into(),
+                    default: String::new(),
+                    required: false,
+                    placeholder: "optional".into(),
+                    password: true,
+                    number: false,
+                    multiline: false,
+                },
+                PluginWidget::MultiChoice {
+                    id: "addons".into(),
+                    label: "Optional add-ons".into(),
+                    options: vec![
+                        ChoiceOption {
+                            label: "Documentation".into(),
+                            value: "docs".into(),
+                        },
+                        ChoiceOption {
+                            label: "Samples".into(),
+                            value: "samples".into(),
+                        },
+                    ],
+                    default: vec!["docs".into()],
+                    required: false,
+                },
+            ],
+            buttons: true,
+        },
+        notice: String::new(),
+        back: true,
     }
 }
 

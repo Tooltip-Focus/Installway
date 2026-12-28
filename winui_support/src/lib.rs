@@ -11,7 +11,6 @@ mod async_value;
 pub use async_value::{AsyncValue, Progress};
 
 #[cfg(windows)]
-pub mod compat;
 #[cfg(windows)]
 mod runtime;
 #[cfg(windows)]

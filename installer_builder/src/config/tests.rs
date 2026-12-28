@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Gaëtan Dezeiraud, Louis Pinaud
 
-use super::choice::Choice;
 use super::*;
 use common::model::file_assoc::FileAssoc;
 use common::model::plugin_phase::PluginPhase;
@@ -9,10 +8,10 @@ use common::model::registry_kind::RegistryKind;
 use common::model::registry_value::RegistryValue;
 
 /// A CLI whose only argument is `--config <cfg>`.
-fn cli_with_config(cfg: PathBuf) -> PackCli {
-    PackCli {
+fn cli_with_config(cfg: PathBuf) -> PackOptions {
+    PackOptions {
         config: Some(cfg),
-        ..PackCli::default()
+        ..PackOptions::default()
     }
 }
 
@@ -46,10 +45,10 @@ fn resolves_from_file() {
     assert_eq!(r.product, "myapp");
     assert_eq!(r.product_id, "myapp");
     assert_eq!(r.publisher, "Acme");
-    assert_eq!(r.hintway_tenant_id.as_deref(), Some("tenant-123"));
+    assert_eq!(r.opts.hintway_tenant_id.as_deref(), Some("tenant-123"));
     assert_eq!(r.assoc, vec![AssocEntry::Short(".myx:Doc".to_string())]);
-    assert!(r.force_reinstall); // from file
-    assert_eq!(r.pak_workers, NonZeroU32::new(4));
+    assert!(r.opts.force_reinstall); // from file
+    assert_eq!(r.opts.pak_workers, std::num::NonZeroU32::new(4));
 }
 
 /// CLI value wins over the file value.
@@ -58,7 +57,7 @@ fn cli_overrides_file() {
     let (_dir, cfg) = write_cfg(SAMPLE);
     let mut cli = cli_with_config(cfg);
     cli.product = Some("override".to_string());
-    cli.assoc = vec![".zzz:Other".to_string()];
+    cli.assoc = vec![".zzz:Other".into()];
     let r = PackArgs::resolve(cli).unwrap();
     assert_eq!(r.product, "override"); // CLI over file
     assert_eq!(r.assoc, vec![AssocEntry::Short(".zzz:Other".to_string())]); // CLI list replaces file list
@@ -68,9 +67,9 @@ fn cli_overrides_file() {
 /// Missing a required field (no CLI, no file) errors naming the field.
 #[test]
 fn missing_required_errors() {
-    let cli = PackCli {
+    let cli = PackOptions {
         priv_key_literal: Some("aa".repeat(32)), // satisfy key check so product fires
-        ..PackCli::default()
+        ..PackOptions::default()
     };
     let err = PackArgs::resolve(cli).unwrap_err().to_string();
     assert!(err.contains("product"), "got: {err}");
@@ -425,11 +424,13 @@ fn feature_mode_defaults_and_parses() {
 #[test]
 fn choice_words_ignore_case_spaces_and_separator() {
     assert_eq!(
-        InstallDirRestriction::from_word(" Default_Dir_Only ").unwrap(),
+        parse_choice::<InstallDirRestriction>("", Some(" Default_Dir_Only ".into())).unwrap(),
         InstallDirRestriction::DefaultDirOnly
     );
     assert_eq!(
-        LaunchOption::from_word("Nope").unwrap_err().to_string(),
+        parse_choice::<LaunchOption>("launch-option", Some("Nope".into()))
+            .unwrap_err()
+            .to_string(),
         "unknown launch-option 'nope' (checked | unchecked | hidden)"
     );
     let err = resolve_with("\n[[plugin]]\nname='a'\ndll='a.dll'\nphase='nope'\n").unwrap_err();
@@ -441,10 +442,11 @@ fn choice_words_ignore_case_spaces_and_separator() {
 
 #[test]
 fn allow_force_path_window_state_defaults_off_and_merges() {
-    assert!(!resolve_with("").unwrap().allow_force_path_window_state);
+    assert!(!resolve_with("").unwrap().opts.allow_force_path_window_state);
     assert!(
         resolve_with("\nallow_force_path_window_state = true\n")
             .unwrap()
+            .opts
             .allow_force_path_window_state
     );
     let (_dir, cfg) = write_cfg(SAMPLE);
@@ -453,6 +455,7 @@ fn allow_force_path_window_state_defaults_off_and_merges() {
     assert!(
         PackArgs::resolve(cli)
             .unwrap()
+            .opts
             .allow_force_path_window_state
     );
 }
@@ -523,8 +526,8 @@ fn priv_key_literal_via_cli() {
     let mut cli = cli_with_config(cfg);
     cli.priv_key_literal = Some("ff".repeat(32));
     let r = PackArgs::resolve(cli).unwrap();
-    assert!(r.priv_key.is_none());
-    assert_eq!(r.priv_key_literal, Some("ff".repeat(32)));
+    assert!(r.opts.priv_key.is_none());
+    assert_eq!(r.opts.priv_key_literal, Some("ff".repeat(32)));
 }
 
 #[test]
@@ -532,8 +535,8 @@ fn priv_key_literal_via_file() {
     let hex = "aa".repeat(32);
     let (_dir, cfg) = write_cfg(&format!("{SAMPLE_NO_KEY}\npriv_key_literal = '{hex}'\n"));
     let r = PackArgs::resolve(cli_with_config(cfg)).unwrap();
-    assert!(r.priv_key.is_none());
-    assert_eq!(r.priv_key_literal, Some(hex));
+    assert!(r.opts.priv_key.is_none());
+    assert_eq!(r.opts.priv_key_literal, Some(hex));
 }
 
 #[test]
@@ -552,8 +555,8 @@ fn pub_key_literal_via_cli() {
     cli.priv_key_literal = Some("aa".repeat(32));
     cli.pub_key_literal = Some("bb".repeat(32));
     let r = PackArgs::resolve(cli).unwrap();
-    assert!(r.pub_key.is_none());
-    assert_eq!(r.pub_key_literal, Some("bb".repeat(32)));
+    assert!(r.opts.pub_key.is_none());
+    assert_eq!(r.opts.pub_key_literal, Some("bb".repeat(32)));
 }
 
 #[test]
@@ -564,6 +567,6 @@ fn pub_key_literal_via_file() {
         "aa".repeat(32)
     ));
     let r = PackArgs::resolve(cli_with_config(cfg)).unwrap();
-    assert!(r.pub_key.is_none());
-    assert_eq!(r.pub_key_literal, Some(hex));
+    assert!(r.opts.pub_key.is_none());
+    assert_eq!(r.opts.pub_key_literal, Some(hex));
 }

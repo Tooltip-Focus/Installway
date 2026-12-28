@@ -1,3 +1,4 @@
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 /// Whether the *interactive* installer lets a fresh install target a non-empty
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// install and a `purge_unknown_files` + uninstall `down` plugin clean it up.
 /// Only affects the Choose-location page; silent/headless installs never run
 /// this guard.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallDirRestriction {
     /// Default: block a fresh install into a non-empty folder.

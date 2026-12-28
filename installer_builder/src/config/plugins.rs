@@ -7,9 +7,9 @@ use anyhow::{Context, Result};
 use common::model::plugin_phase::PluginPhase;
 use std::path::PathBuf;
 
-use super::choice::Choice;
 use super::file::PluginFileEntry;
 use super::ident::IdSet;
+use super::parse_choice;
 
 /// A validated plugin: its source DLL path + parsed phase.
 #[derive(Debug, Clone)]
@@ -29,7 +29,7 @@ pub(super) fn build_plugins(raw: Vec<PluginFileEntry>) -> Result<Vec<ResolvedPlu
         .zip(raw)
         .map(|(n, p)| {
             let name = names.insert(n, &p.name)?;
-            let phase = PluginPhase::from_word(&p.phase)
+            let phase = parse_choice("phase", Some(p.phase))
                 .with_context(|| format!("plugin #{n} ('{name}')"))?;
             Ok(ResolvedPlugin {
                 name,

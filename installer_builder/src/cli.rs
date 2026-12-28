@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Gaëtan Dezeiraud, Louis Pinaud
 
-//! Raw command-line definitions (clap). Values here are unmerged; the `pack`
-//! options are merged with the TOML config in [`crate::config::PackArgs::resolve`].
+//! Command-line definitions (clap). The `pack` options are also the `pack.toml`
+//! schema; [`crate::config::PackArgs::resolve`] merges and validates the two.
 
+use crate::config::file::{FeatureFileEntry, PluginFileEntry, RegFileEntry, ShortcutFileEntry};
+use clap::builder::{StringValueParser, TypedValueParser};
 use clap::{Parser, Subcommand};
+use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
@@ -20,7 +24,7 @@ pub enum Command {
     /// Generate an Ed25519 signing keypair.
     Keygen(KeygenArgs),
     /// Build an installer .exe with an embedded payload.
-    Pack(Box<PackCli>),
+    Pack(Box<PackOptions>),
 }
 
 #[derive(clap::Args, Debug)]
@@ -30,13 +34,15 @@ pub struct KeygenArgs {
     pub out: PathBuf,
 }
 
-/// Raw `pack` CLI. Every value is optional here; a `--config <file.toml>` can
-/// supply any of them, and a CLI value always wins over the file. Required
-/// fields are checked once after merging, in [`crate::config::PackArgs::resolve`].
-#[derive(clap::Args, Debug, Default)]
-pub struct PackCli {
+/// `pack` options, from the CLI or from a `--config <file.toml>` with the same
+/// names in snake_case. Every value is optional here: required ones are checked
+/// once merged. Unknown TOML keys are rejected to catch typos.
+#[derive(clap::Args, Deserialize, Debug, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct PackOptions {
     /// TOML config file supplying any of the options below. CLI args override it.
     #[arg(long, value_name = "FILE.toml")]
+    #[serde(skip)]
     pub config: Option<PathBuf>,
 
     /// Product display name. The human-facing name.
@@ -55,6 +61,10 @@ pub struct PackCli {
     /// Programs "Publisher" field.
     #[arg(long)]
     pub publisher: Option<String>,
+
+    // Config-file only.
+    #[arg(skip)]
+    pub hintway_tenant_id: Option<String>,
 
     /// New version string (e.g. "1.0.1").
     #[arg(long)]
@@ -85,7 +95,12 @@ pub struct PackCli {
     /// installer runs in that language. Overrides the same language from the
     /// config file's `licenses` table.
     #[arg(long = "license-lang", value_name = "LANG=FILE")]
+    #[serde(skip)]
     pub license_lang: Vec<String>,
+
+    // Config-file only: license translations, `{ fr = "EULA-fr.txt", ... }`.
+    #[arg(skip)]
+    pub licenses: BTreeMap<String, PathBuf>,
 
     /// Optional PNG painted across the installer's header strip (replacing the
     /// default flat gray card).
@@ -99,8 +114,13 @@ pub struct PackCli {
 
     /// File association, format `.ext:Description`. Repeatable. Replaces (not
     /// merges with) any `assoc` list from the config file when given.
-    #[arg(long = "assoc", value_name = ".ext:Description")]
-    pub assoc: Vec<String>,
+    // Raw so `build_assoc_entries` can report precise errors.
+    #[arg(
+        long = "assoc",
+        value_name = ".ext:Description",
+        value_parser = StringValueParser::new().map(toml::Value::String)
+    )]
+    pub assoc: Vec<toml::Value>,
 
     /// Dev: reinstall from scratch (skip from-version check, rewrite all files,
     /// remove orphans).
@@ -197,4 +217,21 @@ pub struct PackCli {
     /// Skip rebuilding the installer crate if the stub already exists.
     #[arg(long)]
     pub reuse_stub: bool,
+
+    // Config-file only: the `[[registry]]`, `[[plugin]]`, `[[shortcut]]` and
+    // `[[feature]]` tables, and how an upgrade seeds the active features:
+    // `sticky` (default, keep the installed set) or `override` (this build's).
+    #[arg(skip)]
+    pub registry: Vec<RegFileEntry>,
+    #[arg(skip)]
+    #[serde(rename = "plugin")]
+    pub plugins: Vec<PluginFileEntry>,
+    #[arg(skip)]
+    #[serde(rename = "shortcut")]
+    pub shortcuts: Vec<ShortcutFileEntry>,
+    #[arg(skip)]
+    #[serde(rename = "feature")]
+    pub features: Vec<FeatureFileEntry>,
+    #[arg(skip)]
+    pub feature_mode: Option<String>,
 }

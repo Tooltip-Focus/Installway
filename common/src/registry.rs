@@ -22,12 +22,12 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::PCWSTR;
 
-// Write key in the registry
-pub fn create_registry_key(root: HKEY, sub: &str) -> Option<HKEY> {
+/// Open a key for writing, created if missing. [`close`] it once written.
+pub fn create_registry_key(root: HKEY, sub: &str) -> windows::core::Result<HKEY> {
     let w = wide(sub);
     unsafe {
         let mut hkey = HKEY::default();
-        let rc = RegCreateKeyExW(
+        RegCreateKeyExW(
             root,
             PCWSTR(w.as_ptr()),
             None,
@@ -37,8 +37,9 @@ pub fn create_registry_key(root: HKEY, sub: &str) -> Option<HKEY> {
             None,
             &mut hkey,
             None,
-        );
-        if rc.is_ok() { Some(hkey) } else { None }
+        )
+        .ok()?;
+        Ok(hkey)
     }
 }
 
@@ -65,7 +66,7 @@ pub fn write(e: &RegistryEntry) {
         crate::log::warn(format!("registry: skip {} (bad value for type)", e.key));
         return;
     };
-    if let Some(h) = create_registry_key(root, &e.key) {
+    if let Ok(h) = create_registry_key(root, &e.key) {
         set_value(h, &e.name, ty, &bytes);
         close(h);
         crate::log::info(format!(
@@ -182,16 +183,18 @@ fn name_ptr(name_w: &[u16], name: &str) -> PCWSTR {
     }
 }
 
-pub(crate) fn set_value(hkey: HKEY, name: &str, ty: REG_VALUE_TYPE, bytes: &[u8]) {
+/// Set one value; a failure is only logged.
+pub fn set_value(hkey: HKEY, name: &str, ty: REG_VALUE_TYPE, bytes: &[u8]) {
     let name_w = wide(name);
-    unsafe {
-        let _ = RegSetValueExW(hkey, name_ptr(&name_w, name), None, ty, Some(bytes));
+    let rc = unsafe { RegSetValueExW(hkey, name_ptr(&name_w, name), None, ty, Some(bytes)) };
+    if let Err(e) = rc.ok() {
+        crate::log::warn(format!("registry: could not set {name}: {e}"));
     }
 }
 
-/// Set the key's `(Default)` REG_SZ value (convenience over [`set_value`]).
-pub(crate) fn set_default(hkey: HKEY, value: &str) {
-    set_value(hkey, "", REG_SZ, &utf16z(value));
+/// Set one REG_SZ value, the key's `(Default)` for an empty `name`.
+pub fn set_sz(hkey: HKEY, name: &str, value: &str) {
+    set_value(hkey, name, REG_SZ, &utf16z(value));
 }
 
 /// Read the key's `(Default)` value as a string (REG_SZ assumed). Decodes the
@@ -317,7 +320,7 @@ fn prune_empty(root: HKEY, key: &str) {
     }
 }
 
-pub(crate) fn close(hkey: HKEY) {
+pub fn close(hkey: HKEY) {
     unsafe {
         let _ = RegCloseKey(hkey);
     }

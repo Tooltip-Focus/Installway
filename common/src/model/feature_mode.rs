@@ -1,10 +1,11 @@
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 /// How an install seeds the "to activate" feature-pack base — the starting set a
 /// plugin's `{ enable, disable }` delta is applied on top of. Only matters on an
 /// **upgrade** over a copy that recorded its features; a fresh install seeds from
 /// the build defaults either way. Set per build in `pack.toml` (`feature_mode`).
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FeatureMode {
     /// Default: an upgrade inherits the previously-installed feature set as the

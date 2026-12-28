@@ -30,7 +30,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn run(args: &PackArgs) -> Result<()> {
-    let patch_from = match (&args.from_dir, &args.from_version) {
+    let patch_from = match (&args.opts.from_dir, &args.opts.from_version) {
         (Some(dir), Some(_)) => Some(dir.clone()),
         (None, None) => None,
         _ => bail!("patch mode requires both --from-dir and --from-version"),
@@ -52,17 +52,17 @@ pub fn run(args: &PackArgs) -> Result<()> {
         Some(from_dir) => build_patch(
             &args.input,
             from_dir,
-            args.exe.as_deref(),
+            args.opts.exe.as_deref(),
             &args.to_version,
             &plugin_files,
-            args.pak_workers,
+            args.opts.pak_workers,
         )?,
         None => build_full(
             &args.input,
-            args.exe.as_deref(),
+            args.opts.exe.as_deref(),
             &args.to_version,
             &plugin_files,
-            args.pak_workers,
+            args.opts.pak_workers,
         )?,
     };
     // Tag files with their feature pack in the manifest (the archive keeps every file).
@@ -70,7 +70,7 @@ pub fn run(args: &PackArgs) -> Result<()> {
     // Record how upgrades seed the active feature base (sticky vs. override).
     manifest.feature_mode = args.feature_mode;
 
-    if args.allow_force_path_window_state && !args.skip_path {
+    if args.opts.allow_force_path_window_state && !args.opts.skip_path {
         eprintln!(
             "warning: --allow-force-path-window-state has no effect without --skip-path \
              (the Choose-location page is already shown)"
@@ -78,7 +78,10 @@ pub fn run(args: &PackArgs) -> Result<()> {
     }
 
     let licenses = load_licenses(args)?;
-    let banners = Banners::read(args.banner.as_deref(), args.banner_dark.as_deref())?;
+    let banners = Banners::read(
+        args.opts.banner.as_deref(),
+        args.opts.banner_dark.as_deref(),
+    )?;
     let associations = parse_assocs(&args.assoc)?;
     for a in &associations {
         println!(
@@ -132,7 +135,7 @@ pub fn run(args: &PackArgs) -> Result<()> {
 /// to bake into the stub. In toolchain-free (prebuilt) mode the stub carries
 /// its own compiled-in key, so the public key resolves to `None`.
 fn resolve_keys(args: &PackArgs) -> Result<(SigningKey, Option<String>)> {
-    let signing = match (&args.priv_key, &args.priv_key_literal) {
+    let signing = match (&args.opts.priv_key, &args.opts.priv_key_literal) {
         (Some(path), _) => load_signing_key(path)?,
         (None, Some(hex)) => parse_signing_key_hex(hex)?,
         (None, None) => unreachable!("validated in PackArgs::resolve"),
@@ -140,13 +143,13 @@ fn resolve_keys(args: &PackArgs) -> Result<(SigningKey, Option<String>)> {
 
     // Toolchain-free mode: prebuilt stub + uninstaller supplied, so we never
     // invoke cargo.
-    let prebuilt = args.installer_stub.is_some() || args.uninstaller.is_some();
-    if prebuilt && (args.installer_stub.is_none() || args.uninstaller.is_none()) {
+    let prebuilt = args.opts.installer_stub.is_some() || args.opts.uninstaller.is_some();
+    if prebuilt && (args.opts.installer_stub.is_none() || args.opts.uninstaller.is_none()) {
         bail!("--installer-stub and --uninstaller must be provided together");
     }
     let pub_key_hex = if prebuilt {
         println!("Toolchain-free mode: using prebuilt binaries (no cargo build)");
-        if args.pub_key.is_some() || args.pub_key_literal.is_some() {
+        if args.opts.pub_key.is_some() || args.opts.pub_key_literal.is_some() {
             println!(
                 "warning: --pub-key / --pub-key-literal is ignored in toolchain-free mode - \
                  the stub (installer.exe) carries its own compiled-in key; \
@@ -155,7 +158,7 @@ fn resolve_keys(args: &PackArgs) -> Result<(SigningKey, Option<String>)> {
         }
         None
     } else {
-        Some(match (&args.pub_key, &args.pub_key_literal) {
+        Some(match (&args.opts.pub_key, &args.opts.pub_key_literal) {
             (Some(path), _) => load_pub_key_hex(path)?,
             (None, Some(hex)) => validate_pub_key_hex(hex)?,
             (None, None) => bail!(
@@ -198,6 +201,7 @@ struct LoadedLicenses {
 /// Read + decode the default license and every per-language translation.
 fn load_licenses(args: &PackArgs) -> Result<LoadedLicenses> {
     let default = args
+        .opts
         .license
         .as_deref()
         .map(|p| read_license(p, ""))
@@ -237,7 +241,7 @@ fn sign_payload(
     associations: Vec<FileAssoc>,
 ) -> Result<String> {
     let payload = InstallerPayload {
-        kind: if args.from_dir.is_some() {
+        kind: if args.opts.from_dir.is_some() {
             PayloadKind::Patch
         } else {
             PayloadKind::Full
@@ -245,24 +249,24 @@ fn sign_payload(
         product: args.product.clone(),
         product_id: args.product_id.clone(),
         publisher: args.publisher.clone(),
-        hintway_tenant_id: args.hintway_tenant_id.clone(),
-        from_version: args.from_version.clone(),
+        hintway_tenant_id: args.opts.hintway_tenant_id.clone(),
+        from_version: args.opts.from_version.clone(),
         to_version: args.to_version.clone(),
         payload_blake3: bytes_blake3(archive_bytes),
         manifest,
         license_text: licenses.default,
         license_texts: licenses.translations,
         associations,
-        force_reinstall: args.force_reinstall,
-        purge_unknown_files: args.purge_unknown_files,
-        skip_license: args.skip_license,
-        skip_path: args.skip_path,
-        allow_force_path_window_state: args.allow_force_path_window_state,
+        force_reinstall: args.opts.force_reinstall,
+        purge_unknown_files: args.opts.purge_unknown_files,
+        skip_license: args.opts.skip_license,
+        skip_path: args.opts.skip_path,
+        allow_force_path_window_state: args.opts.allow_force_path_window_state,
         install_dir_restriction: args.install_dir_restriction,
         uninstall_dir_policy: args.uninstall_dir_policy,
-        default_install_dir: args.default_install_dir.clone(),
-        upgrade_minimal_ui: args.upgrade_minimal_ui,
-        show_uninstall_complete: args.show_uninstall_complete,
+        default_install_dir: args.opts.default_install_dir.clone(),
+        upgrade_minimal_ui: args.opts.upgrade_minimal_ui,
+        show_uninstall_complete: args.opts.show_uninstall_complete,
         launch_option: args.launch_option,
         registry: args.registry.clone(),
         plugins,
@@ -282,7 +286,7 @@ fn sign_payload(
 /// Locate the installer stub: the prebuilt one when supplied, else a cargo
 /// build with the public key compiled in.
 fn resolve_stub(args: &PackArgs, pub_key_hex: Option<&str>) -> Result<PathBuf> {
-    match &args.installer_stub {
+    match &args.opts.installer_stub {
         Some(p) => {
             if !p.exists() {
                 bail!("--installer-stub not found: {}", p.display());
@@ -297,8 +301,8 @@ fn resolve_stub(args: &PackArgs, pub_key_hex: Option<&str>) -> Result<PathBuf> {
                 "INSTALLER_PUB_KEY",
                 pub_key_hex.expect("pub_key_hex set in toolchain mode"),
             )),
-            args.hintway_tenant_id.as_ref().map(|_| "hintway"),
-            args.reuse_stub,
+            args.opts.hintway_tenant_id.as_ref().map(|_| "hintway"),
+            args.opts.reuse_stub,
         ),
     }
 }
@@ -306,7 +310,7 @@ fn resolve_stub(args: &PackArgs, pub_key_hex: Option<&str>) -> Result<PathBuf> {
 /// Pull the icon resources from the packaged exe (best-effort: a failure only
 /// logs a warning and the setup keeps the stub's default icon).
 fn extract_app_icons(args: &PackArgs) -> Option<ExeIcons> {
-    let Some(exe_name) = &args.exe else {
+    let Some(exe_name) = &args.opts.exe else {
         return None;
     };
 
@@ -342,7 +346,7 @@ fn extract_app_icons(args: &PackArgs) -> Option<ExeIcons> {
 /// cached release artifact is never mutated, and return its bytes. The temp
 /// dir is cleaned up on every path, including errors.
 fn prepare_uninstaller(args: &PackArgs, icons: Option<&ExeIcons>) -> Result<Vec<u8>> {
-    let uninstaller = match &args.uninstaller {
+    let uninstaller = match &args.opts.uninstaller {
         Some(p) => {
             if !p.exists() {
                 bail!("--uninstaller not found: {}", p.display());
@@ -353,8 +357,8 @@ fn prepare_uninstaller(args: &PackArgs, icons: Option<&ExeIcons>) -> Result<Vec<
             "uninstaller",
             "uninstall.exe",
             None,
-            args.hintway_tenant_id.as_ref().map(|_| "hintway"),
-            args.reuse_stub,
+            args.opts.hintway_tenant_id.as_ref().map(|_| "hintway"),
+            args.opts.reuse_stub,
         )?,
     };
 

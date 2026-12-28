@@ -4,14 +4,13 @@
 //! Compact, auto-starting update UI for app-triggered self-updates.
 
 use crate::extract::InstallCtx;
-use crate::payload::LoadedPayload;
 use crate::ui::helpers::{
     self, ControlRect, WM_APP_DONE, WM_APP_ERROR, child, create_font, own_icon, post,
     scale_progress, set_dlg_text, set_progress, set_static_icon,
 };
+use crate::ui::{config, payload, tr};
 use anyhow::Result;
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -69,32 +68,14 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<Rc<RefCell<State>>>> = const { RefCell::new(None) };
-    static T: RefCell<common::i18n::Translator> = RefCell::new(common::i18n::Translator::default());
 }
 
-fn tr() -> common::i18n::Translator {
-    T.with(|t| *t.borrow())
-}
-
-pub fn run(
-    loaded: LoadedPayload,
-    install_dir: PathBuf,
-    launch_flag: bool,
-    translator: common::i18n::Translator,
-) -> Result<()> {
-    T.with(|t| *t.borrow_mut() = translator);
-
+pub fn run() -> Result<()> {
     // Build window + register state (the only part that needs FFI).
-    let win = unsafe { build_window(&loaded.payload)? };
+    let win = unsafe { build_window()? };
 
     // Worker runs in safe code; only the message posts touch FFI.
-    spawn_worker(
-        win.hwnd_isize,
-        install_dir,
-        launch_flag,
-        win.cancel,
-        win.prog,
-    );
+    spawn_worker(win.hwnd_isize, win.cancel, win.prog);
 
     helpers::pump_messages();
     Ok(())
@@ -102,11 +83,9 @@ pub fn run(
 
 /// Dev-only: show the minimal window with sample mid-progress, no install worker.
 #[cfg(debug_assertions)]
-pub fn preview(translator: common::i18n::Translator) -> Result<()> {
-    T.with(|t| *t.borrow_mut() = translator);
-    let payload = crate::ui::sample_payload("minimal");
+pub fn preview() -> Result<()> {
     unsafe {
-        let win = build_window(&payload)?;
+        let win = build_window()?;
         if let Ok(mut p) = win.prog.lock() {
             p.done = 62;
             p.total = 100;
@@ -123,9 +102,7 @@ struct Window {
     prog: Arc<Mutex<Prog>>,
 }
 
-unsafe fn build_window(
-    payload: &common::model::installer_payload::InstallerPayload,
-) -> Result<Window> {
+unsafe fn build_window() -> Result<Window> {
     helpers::init_progress_class();
     let hicon = own_icon();
     let state = Rc::new(RefCell::new(State {
@@ -163,7 +140,7 @@ unsafe fn build_window(
         // Scale to the monitor this window opened on (per-monitor DPI aware).
         let dpi = helpers::fit_to_monitor(hwnd, WIN_W, WIN_H, style);
         rebuild_fonts(dpi);
-        build_controls(hwnd, payload);
+        build_controls(hwnd, payload());
         relayout(hwnd, dpi);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetTimer(Some(hwnd), PROGRESS_TIMER, PROGRESS_TIMER_MS, None);
@@ -178,18 +155,10 @@ unsafe fn build_window(
 
 /// Auto-start the install worker (no button). Posts progress/done/error back
 /// to the window thread.
-fn spawn_worker(
-    hwnd_isize: isize,
-    install_dir: PathBuf,
-    launch_flag: bool,
-    cancel: Arc<AtomicBool>,
-    prog: Arc<Mutex<Prog>>,
-) {
+fn spawn_worker(hwnd_isize: isize, cancel: Arc<AtomicBool>, prog: Arc<Mutex<Prog>>) {
     thread::spawn(move || {
-        let mut loaded = match crate::payload::load_and_verify() {
-            Ok(l) => l,
-            Err(e) => return post_err(hwnd_isize, &format!("{e}")),
-        };
+        let mut loaded = config().loaded.clone();
+        let install_dir = config().default_path.clone();
         // Compact UI is non-interactive: plugin pages use their declared defaults.
         let plugin_inputs = match crate::ui::headless_plugin_inputs(&loaded, &install_dir) {
             Ok(m) => m,
@@ -204,14 +173,7 @@ fn spawn_worker(
             );
 
         if needs_elevation {
-            run_elevated_worker(
-                hwnd_isize,
-                &install_dir,
-                &plugin_inputs,
-                launch_flag,
-                &prog,
-                &loaded,
-            );
+            run_elevated_worker(hwnd_isize, &install_dir, &plugin_inputs, &prog);
             return;
         }
 
@@ -251,7 +213,7 @@ fn spawn_worker(
         if let Err(e) = crate::install::run(&ctx, &loaded.uninstaller_bytes) {
             return post_err(hwnd_isize, &format!("{e:#}"));
         }
-        if launch_flag {
+        if config().launch {
             let _ = crate::install::launch_product(
                 &install_dir,
                 loaded.payload.manifest.exe.as_deref(),
@@ -265,9 +227,7 @@ fn run_elevated_worker(
     hwnd_isize: isize,
     install_dir: &std::path::Path,
     plugin_inputs: &common::plugin::InputsByPlugin,
-    launch_flag: bool,
     prog: &Arc<Mutex<Prog>>,
-    loaded: &crate::payload::LoadedPayload,
 ) {
     let result =
         crate::elevation::run_elevated_install(install_dir, plugin_inputs, |done, total, name| {
@@ -279,11 +239,9 @@ fn run_elevated_worker(
         });
     match result {
         Ok(()) => {
-            if launch_flag {
-                let _ = crate::install::launch_product(
-                    install_dir,
-                    loaded.payload.manifest.exe.as_deref(),
-                );
+            if config().launch {
+                let _ =
+                    crate::install::launch_product(install_dir, payload().manifest.exe.as_deref());
             }
             post(hwnd_isize, WM_APP_DONE);
         }

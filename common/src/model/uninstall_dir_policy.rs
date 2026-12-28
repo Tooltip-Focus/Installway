@@ -1,3 +1,4 @@
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 /// What the uninstaller does with the install directory once the tracked
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// The default also applies to an `installer_info.json` written before this
 /// field existed, so older installs keep being purged as they always were.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum UninstallDirPolicy {
     /// Default: remove the whole install directory, whatever it contains.

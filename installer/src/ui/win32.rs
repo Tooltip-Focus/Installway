@@ -12,26 +12,14 @@ mod handlers;
 mod plugin_pages;
 mod views;
 
-use crate::payload::LoadedPayload;
 use crate::ui::helpers;
 use crate::ui::license_markdown::LinkRange;
+use crate::ui::{config, payload, tr};
 use anyhow::Result;
-#[cfg(debug_assertions)]
-use common::model::choice_option::ChoiceOption;
-#[cfg(debug_assertions)]
-use common::model::choice_style::ChoiceStyle;
-use common::model::install_dir_restriction::InstallDirRestriction;
-use common::model::installer_payload::InstallerPayload;
 use common::model::launch_option::LaunchOption;
-#[cfg(debug_assertions)]
-use common::model::page_step::PageStep;
-#[cfg(debug_assertions)]
-use common::model::plugin_page::PluginPage;
-#[cfg(debug_assertions)]
-use common::model::plugin_widget::PluginWidget;
 use common::utils::wide;
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -138,41 +126,8 @@ pub(super) struct UiState {
 
 thread_local! {
     pub(super) static STATE: RefCell<Option<Rc<RefCell<UiState>>>> = const { RefCell::new(None) };
-    pub(super) static PAYLOAD: RefCell<Option<InstallerPayload>> = const { RefCell::new(None) };
-    /// Raw header-banner PNG bytes (resource id=5), seeded by [`run`] and decoded
-    /// into [`UiState::banner`] when the window is built. None = flat strip.
-    pub(super) static BANNER_PNG: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
-    pub(super) static LAUNCH_FLAG: RefCell<bool> = const { RefCell::new(false) };
-    pub(super) static SKIP_LICENSE: RefCell<bool> = const { RefCell::new(false) };
-    pub(super) static SKIP_PATH: RefCell<bool> = const { RefCell::new(false) };
-    pub(super) static RESTRICTION: RefCell<InstallDirRestriction> =
-        const { RefCell::new(InstallDirRestriction::Enforce) };
-    pub(super) static DEFAULT_PATH: RefCell<String> = const { RefCell::new(String::new()) };
     /// The plugin-page wizard engine (None when no `ui = true` plugin).
     pub(super) static WIZARD: RefCell<Option<plugin_pages::Wizard>> = const { RefCell::new(None) };
-    static T: RefCell<common::i18n::Translator> = RefCell::new(common::i18n::Translator::default());
-}
-
-fn skip_license() -> bool {
-    SKIP_LICENSE.with(|s| *s.borrow())
-}
-fn skip_path() -> bool {
-    SKIP_PATH.with(|s| *s.borrow())
-}
-fn restriction() -> InstallDirRestriction {
-    RESTRICTION.with(|r| *r.borrow())
-}
-/// Build-time policy for the final-page "launch now" checkbox.
-fn launch_option() -> LaunchOption {
-    PAYLOAD.with(|p| {
-        p.borrow()
-            .as_ref()
-            .map(|p| p.launch_option)
-            .unwrap_or_default()
-    })
-}
-fn default_path() -> String {
-    DEFAULT_PATH.with(|d| d.borrow().clone())
 }
 
 /// Whether a `ui = true` plugin wizard is active.
@@ -222,32 +177,7 @@ unsafe fn invalidate_banner(hwnd: HWND) {
     }
 }
 
-pub(super) fn tr() -> common::i18n::Translator {
-    T.with(|t| *t.borrow())
-}
-
-pub fn run(
-    loaded: LoadedPayload,
-    default_path: PathBuf,
-    launch_flag: bool,
-    already_installed: bool,
-    translator: common::i18n::Translator,
-    ui_plugins: Option<crate::extract::UiPlugins>,
-) -> Result<()> {
-    // An existing install fixes the target folder: a patch must go there, and a
-    // full reinstall/upgrade should too (no accidental second copy). So the
-    // Choose page is always skipped when already installed, regardless of the
-    // build-time `skip_path`. `default_path` is already the prior folder.
-    let skip_license = loaded.payload.skip_license;
-    let skip_path = loaded.payload.skip_path || already_installed;
-
-    PAYLOAD.with(|p| *p.borrow_mut() = Some(loaded.payload.clone()));
-    BANNER_PNG.with(|b| *b.borrow_mut() = loaded.banner_png.clone());
-    LAUNCH_FLAG.with(|l| *l.borrow_mut() = launch_flag);
-    SKIP_LICENSE.with(|s| *s.borrow_mut() = skip_license);
-    SKIP_PATH.with(|s| *s.borrow_mut() = skip_path);
-    RESTRICTION.with(|r| *r.borrow_mut() = loaded.payload.install_dir_restriction);
-    DEFAULT_PATH.with(|d| *d.borrow_mut() = default_path.to_string_lossy().into_owned());
+pub fn run(ui_plugins: Option<crate::extract::UiPlugins>) -> Result<()> {
     // Seed the wizard. The extracted-DLL temp dir is held by an `Arc` shared
     // between this guard and every background step query, so the dir survives an
     // in-flight query even if the window closes before it returns.
@@ -263,16 +193,15 @@ pub fn run(
         });
         tmp
     });
-    T.with(|t| *t.borrow_mut() = translator);
 
     let has_plugin = has_plugin_pages();
 
     unsafe {
-        let hwnd = create_window(&loaded.payload, &default_path)?;
+        let hwnd = create_window()?;
         // Pick the first interactive page. With both built-in pages skipped, the
         // plugin wizard (if any) is the only user step; otherwise install straight
         // to the default path.
-        if skip_license && skip_path {
+        if config().skip_license && config().skip_path {
             if has_plugin {
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 handlers::begin_plugin_wizard(hwnd);
@@ -284,7 +213,7 @@ pub fn run(
         } else {
             apply_phase(
                 hwnd,
-                if skip_license {
+                if config().skip_license {
                     Phase::Choose
                 } else {
                     Phase::License
@@ -300,10 +229,9 @@ pub fn run(
 /// Register the class, build the window + all controls, install state. Shared by
 /// the real `run` and the dev-only `preview`. Does not show the window or set a
 /// phase.
-unsafe fn create_window(
-    payload: &common::model::installer_payload::InstallerPayload,
-    default_path: &Path,
-) -> Result<HWND> {
+unsafe fn create_window() -> Result<HWND> {
+    let payload = payload();
+    let default_path = &config().default_path;
     unsafe {
         helpers::init_progress_class();
         // RICHEDIT50W is provided by Msftedit.dll and is used for the single
@@ -341,7 +269,7 @@ unsafe fn create_window(
             error_brush,
             license_accepted: false,
             license_links: Vec::new(),
-            chosen_path: Some(default_path.to_path_buf()),
+            chosen_path: Some(default_path.clone()),
             plugin_fields: Vec::new(),
             header_text: String::new(),
             sub_text: String::new(),
@@ -352,13 +280,9 @@ unsafe fn create_window(
 
         // Decode before building controls: `build_banner_header` skips the
         // flat-strip STATIC when an image is present.
-        BANNER_PNG.with(|b| {
-            if let Some(bytes) = b.borrow().as_ref()
-                && let Some(img) = banner::BannerImage::load(bytes)
-            {
-                state.borrow_mut().banner = Some(img);
-            }
-        });
+        if let Some(png) = &config().loaded.banner_png {
+            state.borrow_mut().banner = banner::BannerImage::load(png);
+        }
 
         let style = WS_OVERLAPPED | WS_SYSMENU | WS_CAPTION | WS_MINIMIZEBOX;
         let hwnd = helpers::create_main_window(
@@ -409,8 +333,7 @@ unsafe fn rebuild_fonts(dpi: i32) {
 /// Dev-only: show the wizard jumped straight to one view with sample data, no
 /// install worker. `view` is one of `license|choose|progress|done|error`.
 #[cfg(debug_assertions)]
-pub fn preview(view: &str, translator: common::i18n::Translator) -> Result<()> {
-    let payload = crate::ui::sample_payload(view);
+pub fn preview(view: &str) -> Result<()> {
     // Accept a `-patch` suffix (e.g. `choose-patch`) to preview the patch variant.
     let phase = match view.split('-').next().unwrap_or(view) {
         "choose" => Phase::Choose,
@@ -420,93 +343,13 @@ pub fn preview(view: &str, translator: common::i18n::Translator) -> Result<()> {
         "error" => Phase::Error,
         _ => Phase::License,
     };
-    PAYLOAD.with(|p| *p.borrow_mut() = Some(payload.clone()));
-    LAUNCH_FLAG.with(|l| *l.borrow_mut() = true);
-    T.with(|t| *t.borrow_mut() = translator);
-
-    // Dev convenience: preview a header banner straight from a PNG on disk
-    // (`INSTALLWAY_PREVIEW_BANNER=path installer --preview license`) so a banner
-    // can be iterated on without packing a full installer.
-    if let Some(path) = std::env::var_os("INSTALLWAY_PREVIEW_BANNER") {
-        match std::fs::read(&path) {
-            Ok(bytes) => BANNER_PNG.with(|b| *b.borrow_mut() = Some(bytes)),
-            Err(e) => eprintln!("preview banner {}: {e}", Path::new(&path).display()),
-        }
-    }
-
-    // `--preview plugin`: a canned one-page wizard (no real plugin/payload needed)
-    // so the dynamic renderer can be exercised.
-    if matches!(phase, Phase::Plugin) {
-        let page = PluginPage {
-            id: "region".into(),
-            title: "Choose your country".into(),
-            subtitle: "Sample plugin page (preview)".into(),
-            widgets: vec![
-                PluginWidget::Label {
-                    id: String::new(),
-                    text: "Where will you use this app?".into(),
-                },
-                PluginWidget::SingleChoice {
-                    id: "country".into(),
-                    label: "Country".into(),
-                    options: vec![
-                        ChoiceOption {
-                            label: "France".into(),
-                            value: "FR".into(),
-                        },
-                        ChoiceOption {
-                            label: "DOM-TOM".into(),
-                            value: "DOM".into(),
-                        },
-                        ChoiceOption {
-                            label: "Other".into(),
-                            value: "XX".into(),
-                        },
-                    ],
-                    style: ChoiceStyle::Radio,
-                    default: "FR".into(),
-                    required: true,
-                },
-                PluginWidget::Text {
-                    id: "license".into(),
-                    label: "License key".into(),
-                    default: String::new(),
-                    required: false,
-                    placeholder: "optional".into(),
-                    password: true,
-                    number: false,
-                    multiline: false,
-                },
-                PluginWidget::MultiChoice {
-                    id: "addons".into(),
-                    label: "Optional add-ons".into(),
-                    options: vec![
-                        ChoiceOption {
-                            label: "Documentation".into(),
-                            value: "docs".into(),
-                        },
-                        ChoiceOption {
-                            label: "Samples".into(),
-                            value: "samples".into(),
-                        },
-                    ],
-                    default: vec!["docs".into()],
-                    required: false,
-                },
-            ],
-            buttons: true,
-        };
-        let step = PageStep::Page {
-            page,
-            notice: String::new(),
-            back: true,
-        };
+    if phase == Phase::Plugin {
+        let step = crate::ui::sample_step();
         WIZARD.with(|w| *w.borrow_mut() = Some(plugin_pages::Wizard::canned(vec![step])));
     }
 
-    let default_path = PathBuf::from(r"C:\Program Files\Sample App");
     unsafe {
-        let hwnd = create_window(&payload, &default_path)?;
+        let hwnd = create_window()?;
         if matches!(phase, Phase::Plugin) {
             handlers::begin_plugin_wizard(hwnd);
         } else {
@@ -620,10 +463,13 @@ pub(super) unsafe fn apply_phase(hwnd: HWND, phase: Phase) {
 
     show(
         ID_LAUNCH_CHK,
-        phase == Phase::Done && launch_option() != LaunchOption::Hidden,
+        phase == Phase::Done && payload().launch_option != LaunchOption::Hidden,
     );
 
-    show(ID_BACK_BTN, phase == Phase::Choose && !skip_license());
+    show(
+        ID_BACK_BTN,
+        phase == Phase::Choose && !config().skip_license,
+    );
     show(ID_NEXT_BTN, phase == Phase::License);
     show(ID_INSTALL_BTN, phase == Phase::Choose);
     show(
@@ -649,7 +495,7 @@ pub(super) unsafe fn apply_phase(hwnd: HWND, phase: Phase) {
     // With no Choose page (and no plugin pages) the License "Next" is really the
     // install trigger; otherwise it advances to the next page.
     if phase == Phase::License {
-        let label = if skip_path() && !has_plugin_pages() {
+        let label = if config().skip_path && !has_plugin_pages() {
             "install.install"
         } else {
             "install.next"
@@ -667,7 +513,7 @@ pub(super) unsafe fn apply_phase(hwnd: HWND, phase: Phase) {
     };
     unsafe { plugin_pages::apply_visibility(hwnd, active_plugin) };
     if phase == Phase::Plugin {
-        let has_builtin = !skip_path() || !skip_license();
+        let has_builtin = !config().skip_path || !config().skip_license;
         let can_back = WIZARD.with(|w| {
             w.borrow()
                 .as_ref()
@@ -692,14 +538,9 @@ pub(super) unsafe fn apply_phase(hwnd: HWND, phase: Phase) {
             // Launch checkbox default follows the build-time launch_option:
             // Checked → checked when the launch flag is set OR an exe is known;
             // Unchecked/Hidden → unchecked (Hidden is also not shown above).
-            let default_checked = launch_option() == LaunchOption::Checked
-                && (LAUNCH_FLAG.with(|l| *l.borrow())
-                    || PAYLOAD.with(|p| {
-                        p.borrow()
-                            .as_ref()
-                            .map(|p| p.manifest.exe.as_ref().is_some_and(|s| !s.is_empty()))
-                            .unwrap_or(false)
-                    }));
+            let default_checked = payload().launch_option == LaunchOption::Checked
+                && (config().launch
+                    || (payload().manifest.exe.as_ref()).is_some_and(|s| !s.is_empty()));
             let h = GetDlgItem(Some(hwnd), ID_LAUNCH_CHK as i32).unwrap_or_default();
             SendMessageW(
                 h,
@@ -835,8 +676,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         },
         m if m == helpers::WM_APP_DONE => unsafe {
-            apply_phase(hwnd, Phase::Done);
+            // First: it writes the percentage where Done puts its own status.
             handlers::update_progress(hwnd);
+            apply_phase(hwnd, Phase::Done);
             LRESULT(0)
         },
         m if m == helpers::WM_APP_ERROR => unsafe {
@@ -873,7 +715,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else {
                 PathBuf::new()
             };
-            if !skip_path() {
+            if !config().skip_path {
                 apply_phase(hwnd, Phase::Choose);
                 message_box(hwnd, &tr().get("install.perm_denied_path"), MB_ICONWARNING);
             } else {

@@ -5,18 +5,21 @@ use crate::archive::PayloadArchive;
 use anyhow::{Context, Result, bail};
 use common::error::VersionMismatch;
 use common::model::feature_mode::FeatureMode;
+use common::model::file_entry::FileEntry;
 use common::model::install_info::InstallInfo;
 use common::model::installer_payload::InstallerPayload;
 use common::model::manifest::Manifest;
 use common::model::payload_kind::PayloadKind;
 use common::model::plugin_ctx::PluginContext;
+use common::model::plugin_entry::PluginEntry;
 use hdiffpatch_rs::patchers::HDiff;
+use rayon::prelude::*;
 use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const FULL_PREFIX: &str = "full/";
@@ -207,100 +210,72 @@ fn check_preconditions(ctx: &InstallCtx<'_>) -> Result<()> {
     )
 }
 
-/// Runs `work` on every item across the rayon pool, largest first: each idle
-/// worker takes the largest item left, so a big file starts at once instead of
-/// finishing the phase alone while every other core waits. `init` builds each
-/// worker's state, as with `map_init`. Results come back in `items` order.
-fn largest_first<T, S, R>(
-    items: &[T],
-    size: impl Fn(&T) -> u64,
-    init: impl Fn() -> S + Sync,
-    work: impl Fn(&mut S, &T) -> R + Sync,
-) -> Vec<R>
-where
-    T: Sync,
-    R: Send,
-{
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    // Stable: equal sizes keep their `items` order.
-    order.sort_by_key(|&index| std::cmp::Reverse(size(&items[index])));
-    let next = AtomicUsize::new(0);
-    let mut results: Vec<(usize, R)> = rayon::broadcast(|_| {
-        let mut state = None;
-        let mut results = Vec::new();
-        while let Some(&index) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let state = state.get_or_insert_with(&init);
-            results.push((index, work(state, &items[index])));
-        }
-        results
-    })
-    .into_iter()
-    .flatten()
-    .collect();
-    results.sort_unstable_by_key(|&(index, _)| index);
-    results.into_iter().map(|(_, result)| result).collect()
-}
-
 /// PHASE 1: build every new/changed file under `temp.staged`, verified by hash.
 /// The live install is not touched, so cancelling or crashing here leaves it
 /// intact. Returns the sorted set of relative paths that need committing; files
 /// already correct on disk are hash-skipped and left out of it.
 ///
-/// Files are independent, so staging fans out across cores, largest first;
-/// each worker has its own archive view over the shared mmap slice (one index
-/// parse per core, not per file).
+/// Files are independent, so staging fans out across cores, largest first: a big
+/// file starts at once instead of finishing the phase alone while every other
+/// core waits. Each worker has its own archive view over the shared mmap slice
+/// (one index parse per core, not per file).
 fn stage_all(ctx: &InstallCtx<'_>, temp: &TempAreas, total_bytes: u64) -> Result<Vec<String>> {
     let done = AtomicU64::new(0);
 
-    // Sorted by name: files of equal size start in that order, and results
-    // (hence the first error reported) come back in it.
-    let mut entries: Vec<(&String, &common::model::file_entry::FileEntry)> =
-        ctx.payload.manifest.files.iter().collect();
-    entries.sort_by(|a, b| a.0.cmp(b.0));
+    let mut entries: Vec<_> = ctx.payload.manifest.files.iter().collect();
+    entries.sort_by_key(|&(rel, entry)| (std::cmp::Reverse(entry.size), rel));
 
-    let staged: Vec<Result<Option<String>>> = largest_first(
-        &entries,
-        |&(_, entry)| entry.size,
-        || PayloadArchive::open(ctx.archive_bytes),
-        |archive, &(rel, entry)| -> Result<Option<String>> {
-            check_cancel(&ctx.cancel)?;
+    let stage = |archive: &Result<PayloadArchive<'_>>,
+                 rel: &String,
+                 entry: &FileEntry|
+     -> Result<Option<String>> {
+        check_cancel(&ctx.cancel)?;
 
-            safe_rel(rel).inspect_err(|e| {
-                common::log::error(format!("rejected path: {e:#}"));
-            })?;
+        safe_rel(rel).inspect_err(|e| {
+            common::log::error(format!("rejected path: {e:#}"));
+        })?;
 
-            let dest = ctx.install_dir.join(rel);
-            // Counts `n` more bytes done and shows `rel` as the file in progress.
-            let advance = |n: u64| {
-                let now = done.fetch_add(n, Ordering::Relaxed) + n;
-                (ctx.on_progress)(now, total_bytes, rel);
-            };
-            advance(0);
+        let dest = ctx.install_dir.join(rel);
+        // Counts `n` more bytes done and shows `rel` as the file in progress.
+        let advance = |n: u64| {
+            let now = done.fetch_add(n, Ordering::Relaxed) + n;
+            (ctx.on_progress)(now, total_bytes, rel);
+        };
+        advance(0);
 
-            // Hash-skip if already correct (disabled in force_reinstall). A
-            // cancel cutting the hash short falls through to `stage_file`,
-            // which stops on it before writing anything.
-            if dest.exists()
-                && !ctx.payload.force_reinstall
-                && let Ok(h) = hash_file(&dest, &ctx.cancel)
-                && h == entry.hash
-            {
-                common::log::info(format!("skip (hash match): {}", rel));
-                advance(entry.size);
-                return Ok(None);
-            }
+        // Hash-skip if already correct (disabled in force_reinstall). A
+        // cancel cutting the hash short falls through to `stage_file`,
+        // which stops on it before writing anything.
+        if dest.exists()
+            && !ctx.payload.force_reinstall
+            && let Ok(h) = hash_file(&dest, &ctx.cancel)
+            && h == entry.hash
+        {
+            common::log::info(format!("skip (hash match): {}", rel));
+            advance(entry.size);
+            return Ok(None);
+        }
 
-            let archive = archive.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
-            let staged_path = temp.staged.join(staged_name(rel));
-            stage_file(ctx, archive, rel, entry, &dest, &staged_path, &advance)?;
-            Ok(Some(rel.clone()))
-        },
-    );
+        let archive = archive.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let staged_path = temp.staged.join(staged_name(rel));
+        stage_file(ctx, archive, rel, entry, &dest, &staged_path, &advance)?;
+        Ok(Some(rel.clone()))
+    };
+    let mut staged: Vec<(&String, Result<Option<String>>)> = entries
+        .into_iter()
+        .par_bridge()
+        .map_init(
+            || PayloadArchive::open(ctx.archive_bytes),
+            |archive, (rel, entry)| (rel, stage(archive, rel, entry)),
+        )
+        .collect();
+    // By name, so the first error reported is always the same one.
+    staged.sort_by_key(|&(rel, _)| rel);
 
     // Surface the first staging error (cancel included); live install untouched.
     let mut to_commit: Vec<String> = Vec::new();
-    for r in staged {
-        match r {
+    for (_, result) in staged {
+        match result {
             Ok(Some(rel)) => to_commit.push(rel),
             Ok(None) => {}
             Err(e) => {
@@ -309,7 +284,6 @@ fn stage_all(ctx: &InstallCtx<'_>, temp: &TempAreas, total_bytes: u64) -> Result
             }
         }
     }
-    to_commit.sort(); // parallel completion order is nondeterministic
     Ok(to_commit)
 }
 
@@ -922,39 +896,35 @@ fn recover_if_interrupted(temp_dir: &Path, install_dir: &Path) {
     common::log::warn("recovery complete: install rolled back to previous state");
 }
 
-/// Recorded installed version, checking the machine-wide data dir
-/// (`%ProgramData%`) first, then the per-user one (`%LOCALAPPDATA%`). A
-/// machine-wide install records its version under ProgramData, so a per-user-only
-/// lookup would wrongly report "not installed" and refuse every patch. `None` if
-/// neither holds a version. Mirrors `main::previous_install_dir`'s precedence.
-fn installed_version(payload: &InstallerPayload) -> Option<String> {
-    for machine in [true, false] {
-        if let Some(dir) =
-            common::paths::uninstall_dir_for(&payload.publisher, &payload.product_id, machine)
-            && let Some(v) = read_local_version(&dir)
-        {
-            return Some(v);
-        }
-    }
-    None
+/// This product's data dirs, the machine-wide one (`%ProgramData%`) before the
+/// per-user one (`%LOCALAPPDATA%`): an install records itself in either.
+fn data_dirs(publisher: &str, product_id: &str) -> impl Iterator<Item = PathBuf> {
+    [true, false]
+        .into_iter()
+        .filter_map(move |machine| common::paths::uninstall_dir_for(publisher, product_id, machine))
 }
 
-/// Extract each plugin's DLL from the payload archive into `dir` as `<name>.dll`.
-fn extract_plugin_dlls_to(
+/// Recorded installed version, `None` if neither data dir holds one.
+fn installed_version(payload: &InstallerPayload) -> Option<String> {
+    data_dirs(&payload.publisher, &payload.product_id).find_map(|dir| read_local_version(&dir))
+}
+
+/// Extract `plugins` from the payload archive to `dir`, each DLL at its payload
+/// path (`plugins/<name>.dll`).
+pub(crate) fn extract_plugins<'a>(
     archive_bytes: &[u8],
-    plugins: &[common::model::plugin_entry::PluginEntry],
+    plugins: impl IntoIterator<Item = &'a PluginEntry>,
     dir: &Path,
-) -> Result<Vec<(common::model::plugin_entry::PluginEntry, PathBuf)>> {
-    fs::create_dir_all(dir)?;
+) -> Result<Vec<(PluginEntry, PathBuf)>> {
     let archive = PayloadArchive::open(archive_bytes)?;
-    let mut items = Vec::with_capacity(plugins.len());
-    for p in plugins {
-        let buf = archive.read_entry(&p.file)?;
-        let dst = dir.join(format!("{}.dll", p.name));
-        fs::write(&dst, &buf)?;
-        items.push((p.clone(), dst));
-    }
-    Ok(items)
+    plugins
+        .into_iter()
+        .map(|p| {
+            let dst = dir.join(&p.file);
+            common::utils::write_atomic(&dst, &archive.read_entry(&p.file)?)?;
+            Ok((p.clone(), dst))
+        })
+        .collect()
 }
 
 /// Extract the `phase` plugins from the payload archive to `%TEMP%`, run their `up`
@@ -963,18 +933,12 @@ fn run_payload_plugins(
     ctx: &InstallCtx,
     phase: common::model::plugin_phase::PluginPhase,
 ) -> Result<()> {
-    let plugins: Vec<common::model::plugin_entry::PluginEntry> = ctx
-        .payload
-        .plugins
-        .iter()
-        .filter(|p| p.phase == phase)
-        .cloned()
-        .collect();
-    if plugins.is_empty() {
+    let plugins = ctx.payload.plugins.iter().filter(|p| p.phase == phase);
+    if plugins.clone().next().is_none() {
         return Ok(());
     }
-    let tmp = std::env::temp_dir().join(format!("iw-plugins-{}", std::process::id()));
-    let items: Vec<_> = extract_plugin_dlls_to(ctx.archive_bytes, &plugins, &tmp)?
+    let tmp = TempDirGuard::new("iw-plugins");
+    let items: Vec<_> = extract_plugins(ctx.archive_bytes, plugins, &tmp.0)?
         .into_iter()
         .map(|(p, dst)| {
             let inputs_json = common::plugin::inputs_json_for(&ctx.plugin_inputs, &p.name);
@@ -983,23 +947,7 @@ fn run_payload_plugins(
         .collect();
     let pctx = PluginContext::for_install(ctx.payload, &ctx.install_dir, ctx.requires_admin);
     let self_exe = std::env::current_exe()?;
-    let res = common::plugin::run_each(&self_exe, &pctx, &items, "up", true);
-    let _ = fs::remove_dir_all(&tmp);
-    res
-}
-
-/// Extract every plugin DLL from the payload archive into a fresh temp dir, returning
-/// the dir (caller removes it) and the `(entry, dll path)` pairs.
-fn extract_plugins_to_temp(
-    payload: &InstallerPayload,
-    archive_bytes: &[u8],
-) -> Result<(
-    PathBuf,
-    Vec<(common::model::plugin_entry::PluginEntry, PathBuf)>,
-)> {
-    let tmp = std::env::temp_dir().join(format!("iw-feat-{}", std::process::id()));
-    let items = extract_plugin_dlls_to(archive_bytes, &payload.plugins, &tmp)?;
-    Ok((tmp, items))
+    common::plugin::run_each(&self_exe, &pctx, &items, "up", true)
 }
 
 /// Prior install's recorded features, with the data dir holding them (machine
@@ -1019,8 +967,7 @@ fn read_prior_features(payload: &InstallerPayload) -> (PathBuf, Option<Vec<Strin
 }
 
 /// This product's prior install record (parsed `installer_info.json`) and the
-/// data dir holding it, checking the machine-wide dir (`%ProgramData%`) first
-/// then the per-user one. `None` if never installed or no record parses.
+/// data dir holding it. `None` if never installed or no record parses.
 pub(crate) fn prior_install_info(payload: &InstallerPayload) -> Option<(PathBuf, InstallInfo)> {
     prior_install_info_by_ids(&payload.publisher, &payload.product_id)
 }
@@ -1029,14 +976,10 @@ pub(crate) fn prior_install_info_by_ids(
     publisher: &str,
     product_id: &str,
 ) -> Option<(PathBuf, InstallInfo)> {
-    for machine in [true, false] {
-        if let Some(dir) = common::paths::uninstall_dir_for(publisher, product_id, machine)
-            && let Ok(info) = InstallInfo::read(&dir)
-        {
-            return Some((dir, info));
-        }
-    }
-    None
+    data_dirs(publisher, product_id).find_map(|dir| {
+        let info = InstallInfo::read(&dir).ok()?;
+        Some((dir, info))
+    })
 }
 
 /// The `{ "all": [...], "active": [...] }` catalog handed to plugins so they can
@@ -1067,8 +1010,9 @@ fn resolve_active_features(
 
     let mut deltas: Vec<FeatureSelection> = Vec::new();
     if !payload.plugins.is_empty() {
-        match extract_plugins_to_temp(payload, archive_bytes) {
-            Ok((tmp, items)) => {
+        let tmp = TempDirGuard::new("iw-feat");
+        match extract_plugins(archive_bytes, &payload.plugins, &tmp.0) {
+            Ok(items) => {
                 let mut base_ctx = PluginContext::for_install(payload, install_dir, requires_admin);
                 base_ctx.data_dir = data_dir.to_string_lossy().into_owned();
                 base_ctx.features_json = feature_catalog_json(&payload.manifest.features, base);
@@ -1097,7 +1041,6 @@ fn resolve_active_features(
                         )),
                     }
                 }
-                let _ = fs::remove_dir_all(&tmp);
             }
             Err(e) => common::log::warn(format!("feature query: extract plugins failed: {e:#}")),
         }
@@ -1199,9 +1142,13 @@ fn apply_active_features(
     manifest.full_size = manifest.files.values().map(|e| e.size).sum();
 }
 
-/// Removes its temp dir on drop. Keeps the extracted `ui` plugin DLLs alive for
-/// the duration of the wizard.
+/// A temp dir for extracted plugin DLLs, removed on drop.
 pub struct TempDirGuard(PathBuf);
+impl TempDirGuard {
+    fn new(tag: &str) -> Self {
+        Self(std::env::temp_dir().join(format!("{tag}-{}", std::process::id())))
+    }
+}
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -1212,7 +1159,7 @@ impl Drop for TempDirGuard {
 /// extracted DLL, in config order), the base context, and this exe's path (to
 /// spawn the plugin host). The temp dir of DLLs lives as long as `tmp`.
 pub struct UiPlugins {
-    pub plugins: Vec<(common::model::plugin_entry::PluginEntry, PathBuf)>,
+    pub plugins: Vec<(PluginEntry, PathBuf)>,
     pub base_ctx: PluginContext,
     pub self_exe: PathBuf,
     pub tmp: TempDirGuard,
@@ -1229,32 +1176,11 @@ pub fn extract_ui_plugins(
     self_exe: &Path,
     archive_bytes: &[u8],
 ) -> Option<UiPlugins> {
-    let ui: Vec<&common::model::plugin_entry::PluginEntry> =
-        payload.plugins.iter().filter(|p| p.ui).collect();
-    if ui.is_empty() {
-        return None;
-    }
-    let dir = std::env::temp_dir().join(format!("iw-plugin-ui-{}", std::process::id()));
-    if let Err(e) = fs::create_dir_all(&dir) {
-        common::log::warn(format!("plugin pages: temp dir failed: {e:#}"));
-        return None;
-    }
-    let tmp = TempDirGuard(dir.clone());
-    let archive = match PayloadArchive::open(archive_bytes) {
-        Ok(a) => a,
-        Err(e) => {
-            common::log::warn(format!("plugin pages: open payload archive failed: {e:#}"));
-            return None;
-        }
-    };
+    let tmp = TempDirGuard::new("iw-plugin-ui");
     let mut plugins = Vec::new();
-    for p in ui {
-        let dst = dir.join(format!("{}.dll", p.name));
-        let extracted = archive
-            .read_entry(&p.file)
-            .and_then(|buf| Ok(fs::write(&dst, &buf)?));
-        match extracted {
-            Ok(()) => plugins.push((p.clone(), dst)),
+    for p in payload.plugins.iter().filter(|p| p.ui) {
+        match extract_plugins(archive_bytes, [p], &tmp.0) {
+            Ok(items) => plugins.extend(items),
             Err(e) => {
                 common::log::warn(format!("plugin '{}' pages: extract failed: {e:#}", p.name))
             }
@@ -1364,39 +1290,6 @@ pub fn verify_install(data_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn largest_first_runs_big_items_first_and_keeps_input_order() {
-        let items = [3u64, 100, 1, 50, 50];
-        let started = std::sync::Mutex::new(Vec::new());
-        // One worker makes the processing order observable.
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
-            .build()
-            .unwrap();
-        let results = pool.install(|| {
-            largest_first(
-                &items,
-                |&size| size,
-                || (),
-                |_, &size| {
-                    started.lock().unwrap().push(size);
-                    size * 2
-                },
-            )
-        });
-        assert_eq!(results, [6, 200, 2, 100, 100]);
-        assert_eq!(started.into_inner().unwrap(), [100, 50, 50, 3, 1]);
-
-        // Every item runs exactly once across the whole pool.
-        let results = largest_first(
-            &(0..1000u64).collect::<Vec<_>>(),
-            |&n| n % 7,
-            || (),
-            |_, &n| n,
-        );
-        assert_eq!(results, (0..1000u64).collect::<Vec<_>>());
-    }
 
     #[test]
     fn dirs_to_create_lists_only_missing_dirs() {

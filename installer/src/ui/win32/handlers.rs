@@ -7,8 +7,8 @@
 
 use super::{
     BM_GETCHECK, ID_ACCEPT_CHK, ID_BACK_BTN, ID_INSTALL_BTN, ID_LAUNCH_CHK, ID_NEXT_BTN,
-    ID_PATH_EDIT, ID_PATH_WARN, ID_PATH_WARN_ICON, ID_PROGRESS, ID_STATUS, ID_STATUS_FILE, PAYLOAD,
-    Phase, STATE, WIZARD, apply_phase, message_box, tr,
+    ID_PATH_EDIT, ID_PATH_WARN, ID_PATH_WARN_ICON, ID_PROGRESS, ID_STATUS, ID_STATUS_FILE, Phase,
+    STATE, WIZARD, apply_phase, message_box,
 };
 use crate::extract::InstallCtx;
 use crate::install as install_mod;
@@ -17,6 +17,7 @@ use crate::ui::helpers::{
     WM_APP_PLUGIN_PROGRESS, WM_APP_PLUGIN_STEP, get_window_text, post_wparam, scale_progress,
     set_dlg_text, set_progress,
 };
+use crate::ui::{config, payload, tr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -123,7 +124,7 @@ pub(super) unsafe fn on_next(hwnd: HWND) {
             }
             // Advance to the Choose page; or, when it is skipped, into the plugin
             // wizard, or straight to install when there are no plugins.
-            if !super::skip_path() {
+            if !config().skip_path {
                 unsafe { apply_phase(hwnd, Phase::Choose) };
             } else if super::has_plugin_pages() {
                 unsafe { begin_plugin_wizard(hwnd) };
@@ -154,7 +155,7 @@ pub(super) unsafe fn on_next(hwnd: HWND) {
 
 pub(super) unsafe fn on_back(hwnd: HWND) {
     match current_phase() {
-        Phase::Choose if !super::skip_license() => unsafe { apply_phase(hwnd, Phase::License) },
+        Phase::Choose if !config().skip_license => unsafe { apply_phase(hwnd, Phase::License) },
         Phase::Plugin => unsafe { run_wizard_step(hwnd, |z, _| z.back()) },
         _ => {}
     }
@@ -227,9 +228,9 @@ unsafe fn act_step(hwnd: HWND, step: super::plugin_pages::Step) {
         Step::Install => unsafe { commit_install(hwnd) },
         Step::Stay => {}
         Step::Exit => unsafe {
-            if !super::skip_path() {
+            if !config().skip_path {
                 apply_phase(hwnd, Phase::Choose);
-            } else if !super::skip_license() {
+            } else if !config().skip_license {
                 apply_phase(hwnd, Phase::License);
             }
         },
@@ -279,18 +280,12 @@ pub(super) unsafe fn on_accept_toggle(hwnd: HWND) {
 }
 
 pub(super) unsafe fn on_browse(hwnd: HWND) {
-    let product = PAYLOAD.with(|p| {
-        p.borrow()
-            .as_ref()
-            .map(|p| p.product.clone())
-            .unwrap_or_default()
-    });
     unsafe {
         if let Some(picked) = pick_folder_com(hwnd) {
             set_dlg_text(
                 hwnd,
                 ID_PATH_EDIT,
-                &crate::ui::dest::with_product_subdir(&picked, &product),
+                &crate::ui::dest::with_product_subdir(&picked, &payload().product),
             );
         }
     }
@@ -344,9 +339,9 @@ pub(super) unsafe fn update_path_warning(hwnd: HWND) {
     let edit = unsafe { GetDlgItem(Some(hwnd), ID_PATH_EDIT as i32).unwrap_or_default() };
     let path = get_window_text(edit);
     let danger = should_block_nonempty(
-        super::restriction(),
-        super::skip_path(),
-        &super::default_path(),
+        payload().install_dir_restriction,
+        config().skip_path,
+        &config().default_path.to_string_lossy(),
         &path,
     );
 
@@ -379,9 +374,9 @@ unsafe fn validate_and_store_path(hwnd: HWND) -> Option<PathBuf> {
     // but a default-button keypress could still reach here. See
     // `should_block_nonempty` for why the guard is skipped on a fixed path.
     if should_block_nonempty(
-        super::restriction(),
-        super::skip_path(),
-        &super::default_path(),
+        payload().install_dir_restriction,
+        config().skip_path,
+        &config().default_path.to_string_lossy(),
         &path,
     ) {
         unsafe { message_box(hwnd, &tr().get("install.path_not_empty"), MB_ICONWARNING) };
@@ -428,18 +423,9 @@ unsafe fn commit_install(hwnd: HWND) {
     let plugin_inputs =
         WIZARD.with(|w| w.borrow().as_ref().map(|z| z.inputs()).unwrap_or_default());
     let hwnd_isize = hwnd.0 as isize;
-    let translator = tr();
 
     thread::spawn(move || {
-        let mut loaded = match crate::payload::load_and_verify() {
-            Ok(l) => l,
-            Err(e) => {
-                #[cfg(feature = "hintway")]
-                crate::analytics::error(crate::analytics::classify_error(&e));
-                push_error(hwnd_isize, &format!("{e}"));
-                return;
-            }
-        };
+        let mut loaded = config().loaded.clone();
         // Machine-wide iff the target is a shared location (e.g. Program Files);
         // catches an already-admin run that doesn't trip the PermissionDenied
         // elevation path. A non-machine dir that still needs admin is handled by
@@ -466,7 +452,7 @@ unsafe fn commit_install(hwnd: HWND) {
             plugin_inputs,
             requires_admin,
             hwnd_parent: hwnd_isize,
-            translator,
+            translator: tr(),
         };
         let Err(e) = install_mod::run(&ctx, &loaded.uninstaller_bytes) else {
             helpers::post(hwnd_isize, WM_APP_DONE);
@@ -522,14 +508,8 @@ pub(super) unsafe fn on_finish(hwnd: HWND) {
                 .as_ref()
                 .and_then(|st| st.borrow().chosen_path.clone())
         });
-        let exe = PAYLOAD.with(|p| {
-            p.borrow()
-                .as_ref()
-                .map(|p| p.manifest.exe.clone())
-                .unwrap_or_default()
-        });
         if let Some(pb) = path {
-            let _ = crate::install::launch_product(&pb, exe.as_deref());
+            let _ = crate::install::launch_product(&pb, payload().manifest.exe.as_deref());
         }
     }
     let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };

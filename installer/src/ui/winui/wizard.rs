@@ -6,24 +6,22 @@
 //! One render function of one [`Model`]. Sizes are DIPs, so the Win32 wizard's
 //! 96-dpi numbers carry over unchanged and XAML handles per-monitor scaling.
 
+use super::banner::StagedBanner;
 #[cfg(debug_assertions)]
 use super::model::Progress;
 use super::model::{
-    Dialog, Model, PERM_ERROR, Phase, QUERIED_STEP, Signal, WIZARD, default_path, has_plugin_pages,
-    launch_option, restriction, skip_license, skip_path, tr, with_payload,
+    Dialog, Model, PERM_ERROR, Phase, QUERIED_STEP, Signal, WIZARD, has_plugin_pages,
 };
 use super::plugin_page;
 use super::worker::{self, Feed};
 use crate::ui::license_markdown::{self, BUILT_IN_LICENSE, Block, BlockKind};
 use crate::ui::wizard_engine::Step;
+use crate::ui::{config, payload, tr};
 use common::model::launch_option::LaunchOption;
 use common::model::payload_kind::PayloadKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows_reactor::*;
-use winui_support::compat::{
-    Element, button, check_box, grid, hstack, scroll_viewer, text_block, text_box, vstack,
-};
 use winui_support::widgets::card;
 
 pub(super) const WIN_W: f64 = 700.0;
@@ -51,6 +49,8 @@ pub(super) struct WizardApp {
     feed: Feed,
     attached: bool,
     scheme: ColorScheme,
+    banner: Option<StagedBanner>,
+    banner_dark: Option<StagedBanner>,
 }
 
 impl WizardApp {
@@ -59,6 +59,18 @@ impl WizardApp {
             std::thread::sleep(Duration::from_millis(50));
             Message::Poll
         });
+    }
+
+    /// The banner for the theme and the ink for text drawn over it. The main
+    /// banner is authored light, so its ink stays dark whatever the theme; the
+    /// optional dark banner replaces it in dark mode, with light ink.
+    fn banner_art(&self) -> Option<(String, Color)> {
+        match &self.banner_dark {
+            Some(dark) if self.scheme == ColorScheme::Dark => {
+                Some((dark.uri(), Color::rgb(0xF3, 0xF3, 0xF3)))
+            }
+            _ => (self.banner.as_ref()).map(|b| (b.uri(), Color::rgb(0x33, 0x33, 0x33))),
+        }
     }
 }
 
@@ -85,11 +97,14 @@ impl Component for WizardApp {
             signal: Default::default(),
             progress: Default::default(),
         };
-        let mut model = Model::new(Path::new(&default_path()));
+        let mut model = Model::new(&config().default_path);
         start_flow(&mut model, &feed);
         super::attach_window(feed.signal.clone());
         Self::poll(context);
+        let stage = |png: &Option<Vec<u8>>, name| StagedBanner::write(png.as_deref()?, name);
         Self {
+            banner: stage(&config().loaded.banner_png, "banner"),
+            banner_dark: stage(&config().loaded.banner_dark_png, "banner-dark"),
             model,
             feed,
             attached: false,
@@ -116,7 +131,7 @@ impl Component for WizardApp {
         }
     }
     fn view(&self, _: &(), cx: &mut ViewContext<Self>) -> View {
-        cx.window_title(with_payload(|p| p.product.clone()));
+        cx.window_title(payload().product.clone());
         cx.window_visuals(
             WindowVisuals::new()
                 .backdrop(WindowBackdrop::Mica)
@@ -126,81 +141,63 @@ impl Component for WizardApp {
         cx.on_color_scheme(on_scheme);
         let model = self.model.clone();
         let set = SetState(cx.callback(Message::Set));
-        let title_bar = TitleBar::new().title(with_payload(|p| p.product.clone()));
-        let children: Vec<Element> = vec![
-            Element::from(title_bar).grid_row(0),
-            banner(&model, self.scheme).grid_row(1),
-            content(&model, &set).grid_row(2),
-            buttons(&model, &set, &self.feed).grid_row(3),
-            dialog(&model, &set),
-        ];
-
-        grid(children)
+        Grid::new()
             .rows([
                 GridLength::Auto,
                 GridLength::Auto,
                 GridLength::STAR,
                 GridLength::Auto,
             ])
-            .into()
+            .children((
+                TitleBar::new().title(payload().product.clone()).grid_row(0),
+                Border::new()
+                    .grid_row(1)
+                    .content(banner(&model, self.banner_art())),
+                Border::new()
+                    .grid_row(2)
+                    .margin(Thickness::new(PAD, 12.0, PAD, 12.0))
+                    .content(content(&model, &set)),
+                Border::new()
+                    .grid_row(3)
+                    .content(buttons(&model, &set, &self.feed)),
+                dialog(&model, &set),
+            ))
     }
 }
 
 // ---- Header --------------------------------------------------------------
 
 /// A packaged banner image with the title overlaid, or a large title on Mica.
-fn banner(model: &Model, scheme: ColorScheme) -> Element {
+fn banner(model: &Model, art: Option<(String, Color)>) -> View {
     let (header, sub) = banner_text(model);
+    let header = TextBlock::new()
+        .text(header)
+        .font_weight(FontWeight::SEMI_BOLD);
+    let sub = TextBlock::new().text(sub);
 
-    match banner_art(scheme) {
+    match art {
         // Two children in one grid cell overlap in declaration order.
-        Some((uri, ink)) => {
-            let overlay = vstack((
-                text_block(header)
-                    .font_size(20.0)
-                    .semibold()
-                    .foreground(ink),
-                text_block(sub).font_size(12.0).foreground(ink),
-            ))
-            .spacing(2.0)
-            .vertical_alignment(VerticalAlignment::Center)
-            .padding(Thickness::new(PAD, 0.0, PAD, 0.0));
-            grid(vec![
-                Element::from(
-                    Image::new()
-                        .source(uri)
-                        .unwrap()
-                        .stretch(Stretch::UniformToFill),
-                ),
-                Element::from(overlay),
-            ])
-            .height(BANNER_H)
-            .into()
-        }
-        None => vstack((
-            text_block(header).font_size(28.0).semibold(),
-            text_block(sub)
-                .font_size(14.0)
-                .foreground(ThemeBrush::PrimaryText),
-        ))
-        .spacing(4.0)
-        .padding(Thickness::new(PAD, 12.0, PAD, 4.0))
-        .into(),
-    }
-}
-
-/// The banner for `scheme` and the ink for text drawn over it. The main banner
-/// is authored light, so its ink stays dark whatever the theme; the optional
-/// dark banner replaces it in dark mode, with light ink.
-fn banner_art(scheme: ColorScheme) -> Option<(String, Color)> {
-    let dark = (scheme == ColorScheme::Dark)
-        .then(|| super::model::BANNER_DARK_URI.with(|b| b.borrow().clone()))
-        .flatten();
-    match dark {
-        Some(uri) => Some((uri, Color::rgb(0xF3, 0xF3, 0xF3))),
-        None => super::model::BANNER_URI
-            .with(|b| b.borrow().clone())
-            .map(|uri| (uri, Color::rgb(0x33, 0x33, 0x33))),
+        Some((uri, ink)) => Grid::new().height(BANNER_H).children((
+            Image::new()
+                .source(uri)
+                .unwrap()
+                .stretch(Stretch::UniformToFill),
+            StackPanel::new()
+                .spacing(2.0)
+                .vertical_alignment(VerticalAlignment::Center)
+                .margin(Thickness::new(PAD, 0.0, PAD, 0.0))
+                .children((
+                    header.font_size(20.0).foreground(ink),
+                    sub.font_size(12.0).foreground(ink),
+                )),
+        )),
+        None => StackPanel::new()
+            .spacing(4.0)
+            .margin(Thickness::new(PAD, 12.0, PAD, 4.0))
+            .children((
+                header.font_size(28.0),
+                sub.font_size(14.0).foreground(ThemeBrush::PrimaryText),
+            )),
     }
 }
 
@@ -216,80 +213,82 @@ fn banner_text(model: &Model) -> (String, String) {
             return (title, sub);
         }
     }
-    let (product, version, kind, from) = with_payload(|p| {
-        (
-            p.product.clone(),
-            p.to_version.clone(),
-            p.kind,
-            p.from_version.clone().unwrap_or_default(),
-        )
-    });
+    let p = payload();
     let header = t.fmt(
         "install.header",
-        &[("product", &product), ("version", &version)],
+        &[("product", &p.product), ("version", &p.to_version)],
     );
-    let sub = match kind {
+    let sub = match p.kind {
         PayloadKind::Full => t.get("install.sub_full"),
-        PayloadKind::Patch => t.fmt("install.sub_patch", &[("from", &from), ("to", &version)]),
+        PayloadKind::Patch => t.fmt(
+            "install.sub_patch",
+            &[
+                ("from", p.from_version.as_deref().unwrap_or_default()),
+                ("to", &p.to_version),
+            ],
+        ),
     };
     (header, sub)
 }
 
 // ---- Content -------------------------------------------------------------
 
-fn content(model: &Model, set: &SetState<Model>) -> Element {
-    let body: Element = match model.phase {
+fn content(model: &Model, set: &SetState<Model>) -> View {
+    match model.phase {
         Phase::License => license_view(model, set),
         Phase::Choose => choose_view(model, set),
         Phase::Plugin => plugin_view(model, set),
         Phase::Progress | Phase::Done => progress_view(model, set),
         Phase::Error => error_view(model),
-    };
-    // Margin, not padding: on a `Border` padding sits inside the stroke, which
-    // would stretch the card edge to edge.
-    body.margin(Thickness::new(PAD, 12.0, PAD, 12.0))
+    }
+}
+
+/// A card as tall as its content, at the top of the page.
+fn top_card(rows: StackPanel, children: impl IntoViews) -> View {
+    Border::new()
+        .vertical_alignment(VerticalAlignment::Top)
+        .content(card(
+            Border::new().padding(16.0).content(rows.children(children)),
+        ))
+}
+
+/// A card filling the page, its content scrolling inside.
+fn scroll_card(child: impl Into<View>) -> View {
+    card(
+        ScrollViewer::new()
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .content(Border::new().padding(16.0).content(child)),
+    )
 }
 
 /// A grid, not a stack: the EULA must absorb the leftover height, or the scroll
 /// viewer sizes to its content and pushes the checkbox off-window.
-fn license_view(model: &Model, set: &SetState<Model>) -> Element {
-    let text = with_payload(|p| p.license_for(tr().lang()).map(str::to_owned))
-        .unwrap_or_else(|| BUILT_IN_LICENSE.to_string());
-    let accepted = model.license_accepted;
-    grid(vec![
-        Element::from(card(
-            scroll_viewer(
-                vstack(markdown_blocks(&text))
+fn license_view(model: &Model, set: &SetState<Model>) -> View {
+    let text = payload()
+        .license_for(tr().lang())
+        .unwrap_or(BUILT_IN_LICENSE);
+    let blocks = license_markdown::parse(text).blocks.into_iter();
+    Grid::new()
+        .rows([GridLength::STAR, GridLength::Auto])
+        .children((
+            Border::new().grid_row(0).content(scroll_card(
+                StackPanel::new()
                     .spacing(8.0)
-                    .padding(Thickness::uniform(16.0)),
-            )
-            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto),
+                    .children((View::keyed_fragment(blocks.map(markdown_block).enumerate()),)),
+            )),
+            CheckBox::new()
+                .is_checked(model.license_accepted)
+                .on_is_checked_changed(on_bool(model, set, |m, v| m.license_accepted = v))
+                .margin(Thickness::new(4.0, 12.0, 0.0, 0.0))
+                .grid_row(1)
+                .content(tr().get("install.license_accept")),
         ))
-        .grid_row(0),
-        Element::from(
-            check_box(accepted)
-                .content(tr().get("install.license_accept"))
-                .on_checked(on_bool(model, set, |m, v| m.license_accepted = v))
-                .margin(Thickness::new(4.0, 12.0, 0.0, 0.0)),
-        )
-        .grid_row(1),
-    ])
-    .rows([GridLength::STAR, GridLength::Auto])
-    .into()
 }
 
-/// Render the shared Markdown model with native WinUI rich-text controls.
+/// Render one block of the shared Markdown model as a native rich-text control.
 /// Keeping one control per block lets headings use their own size while the
 /// surrounding StackPanel keeps paragraphs, lists and quotes in document order.
-fn markdown_blocks(source: &str) -> Vec<Element> {
-    license_markdown::parse(source)
-        .blocks
-        .into_iter()
-        .map(markdown_block)
-        .collect()
-}
-
-fn markdown_block(block: Block) -> Element {
+fn markdown_block(block: Block) -> RichTextBlock {
     let heading = block.heading_level();
     let mut inlines = Vec::new();
     let prefix = block.prefix();
@@ -335,65 +334,62 @@ fn markdown_block(block: Block) -> Element {
         _ => 14.0,
     };
     let left = block.list_depth.saturating_sub(1) as f64 * 18.0;
-    Element::from(
-        RichTextBlock::new()
-            .paragraphs(RichText::single_paragraph(inlines))
-            .font_size(font_size)
-            .text_wrapping(TextWrapping::Wrap)
-            .is_text_selection_enabled(true)
-            .margin(Thickness::new(left, 0.0, 0.0, 0.0)),
-    )
+    RichTextBlock::new()
+        .paragraphs(RichText::single_paragraph(inlines))
+        .font_size(font_size)
+        .text_wrapping(TextWrapping::Wrap)
+        .is_text_selection_enabled(true)
+        .margin(Thickness::new(left, 0.0, 0.0, 0.0))
 }
 
-fn choose_view(model: &Model, set: &SetState<Model>) -> Element {
+fn choose_view(model: &Model, set: &SetState<Model>) -> View {
     let picker = {
         let model = model.clone();
         let set = set.clone();
         move || {
             if let Some(picked) = super::pick_folder() {
                 let mut next = model.clone();
-                let product = with_payload(|p| p.product.clone());
-                next.path = crate::ui::dest::with_product_subdir(&picked, &product);
+                next.path = crate::ui::dest::with_product_subdir(&picked, &payload().product);
                 set.call(next);
             }
         }
     };
-    let mut rows: Vec<Element> = vec![
-        text_block(tr().get("install.choose_label")).into(),
-        grid(vec![
-            Element::from(text_box(model.path.clone()).on_text_changed(on_string(
-                model,
-                set,
-                |m, v| m.path = v,
-            )))
-            .grid_column(0),
-            Element::from(
-                button(tr().get("install.browse"))
-                    .on_click(picker)
-                    .width(110.0)
-                    .margin(Thickness::new(10.0, 0.0, 0.0, 0.0)),
-            )
-            .grid_column(1),
-        ])
-        .columns([GridLength::STAR, GridLength::Auto])
-        .into(),
-    ];
-    if blocks_install(&model.path) {
-        rows.push(Element::from(
-            InfoBar::new()
-                .title(tr().get("install.path_not_empty"))
-                .severity(InfoBarSeverity::Warning)
-                .is_open(true)
-                .is_closable(false),
-        ));
-    }
-    card(vstack(rows).spacing(12.0).padding(Thickness::uniform(16.0)))
-        .vertical_alignment(VerticalAlignment::Top)
+    let warning = if blocks_install(&model.path) {
+        InfoBar::new()
+            .title(tr().get("install.path_not_empty"))
+            .severity(InfoBarSeverity::Warning)
+            .is_open(true)
+            .is_closable(false)
+            .into()
+    } else {
+        View::empty()
+    };
+    top_card(
+        StackPanel::new().spacing(12.0),
+        (
+            tr().get("install.choose_label"),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBox::new()
+                        .text(model.path.clone())
+                        .on_text_changed(on_string(model, set, |m, v| m.path = v))
+                        .grid_column(0),
+                    Button::new()
+                        .on_click(picker)
+                        .width(110.0)
+                        .margin(Thickness::new(10.0, 0.0, 0.0, 0.0))
+                        .grid_column(1)
+                        .content(tr().get("install.browse")),
+                )),
+            warning,
+        ),
+    )
 }
 
 /// Scrollable, because a plugin can declare more widgets than the window is
 /// tall; the Win32 backend can only clip them.
-fn plugin_view(model: &Model, set: &SetState<Model>) -> Element {
+fn plugin_view(model: &Model, set: &SetState<Model>) -> View {
     let rows = WIZARD.with(|w| {
         w.borrow()
             .as_ref()
@@ -403,18 +399,15 @@ fn plugin_view(model: &Model, set: &SetState<Model>) -> Element {
             })
             .unwrap_or_default()
     });
-    card(
-        scroll_viewer(
-            vstack(rows)
-                .spacing(plugin_page::row_gap())
-                .padding(Thickness::uniform(16.0)),
-        )
-        .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto),
+    scroll_card(
+        StackPanel::new()
+            .spacing(plugin_page::ROW_GAP)
+            .children((View::keyed_fragment(rows.into_iter().enumerate()),)),
     )
 }
 
 /// Progress and Done share the bar and status line; Done adds "run now".
-fn progress_view(model: &Model, set: &SetState<Model>) -> Element {
+fn progress_view(model: &Model, set: &SetState<Model>) -> View {
     let p = &model.progress;
     let done = model.phase == Phase::Done;
     let fraction = if p.total > 0 {
@@ -437,85 +430,72 @@ fn progress_view(model: &Model, set: &SetState<Model>) -> Element {
         (p.name.clone(), String::new())
     };
 
-    let mut rows: Vec<Element> = vec![
-        Element::from(
+    let run_now = if done && payload().launch_option != LaunchOption::Hidden {
+        CheckBox::new()
+            .is_checked(model.launch)
+            .on_is_checked_changed(on_bool(model, set, |m, v| m.launch = v))
+            .content(tr().get("install.run_now"))
+    } else {
+        View::empty()
+    };
+    top_card(
+        StackPanel::new().spacing(16.0),
+        (
             ProgressBar::new()
                 .value(fraction)
                 .minimum(0.0)
                 .maximum(100.0)
                 .horizontal_alignment(HorizontalAlignment::Stretch),
+            StackPanel::new().spacing(4.0).height(48.0).children((
+                TextBlock::new()
+                    .text(status)
+                    .foreground(ThemeBrush::PrimaryText),
+                super::path_line(&file, |t| t.foreground(ThemeBrush::PrimaryText)),
+            )),
+            run_now,
         ),
-        vstack(vec![
-            text_block(status)
-                .foreground(ThemeBrush::PrimaryText)
-                .into(),
-            Element::from(super::path_line(&file, |t| {
-                t.foreground(ThemeBrush::PrimaryText)
-            })),
-        ])
-        .spacing(4.0)
-        .height(48.0)
-        .into(),
-    ];
-    if done && launch_option() != LaunchOption::Hidden {
-        rows.push(
-            check_box(model.launch)
-                .content(tr().get("install.run_now"))
-                .on_checked(on_bool(model, set, |m, v| m.launch = v))
-                .into(),
-        );
-    }
-    card(vstack(rows).spacing(16.0).padding(Thickness::uniform(16.0)))
-        .vertical_alignment(VerticalAlignment::Top)
+    )
 }
 
-fn error_view(model: &Model) -> Element {
-    grid(vec![
-        Element::from(
+fn error_view(model: &Model) -> View {
+    Grid::new()
+        .rows([GridLength::Auto, GridLength::STAR])
+        .children((
             InfoBar::new()
                 .title(tr().get("install.err_title"))
                 .message(tr().get("install.err_sub"))
                 .severity(InfoBarSeverity::Error)
                 .is_open(true)
                 .is_closable(false)
-                .margin(Thickness::new(0.0, 0.0, 0.0, 12.0)),
-        )
-        .grid_row(0),
-        Element::from(card(
-            scroll_viewer(
-                text_block(model.error_text.clone())
-                    .wrap()
-                    .selectable()
-                    .padding(Thickness::uniform(16.0)),
-            )
-            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto),
+                .margin(Thickness::new(0.0, 0.0, 0.0, 12.0))
+                .grid_row(0),
+            Border::new().grid_row(1).content(scroll_card(
+                TextBlock::new()
+                    .text(model.error_text.clone())
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true),
+            )),
         ))
-        .grid_row(1),
-    ])
-    .rows([GridLength::Auto, GridLength::STAR])
-    .into()
 }
 
 // ---- Button row ----------------------------------------------------------
 
-fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed) -> Element {
+fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed) -> View {
     // An auto-run page drives itself, so it gets no nav at all.
     if model.phase == Phase::Plugin && model.auto_run {
-        return vstack(()).height(56.0).into();
+        return Border::new().height(56.0).into();
     }
 
     let t = tr();
-    let mut right: Vec<Element> = Vec::new();
-
-    match model.phase {
+    let main = match model.phase {
         Phase::License => {
             // With nothing after it, Next is really the install trigger.
-            let label = if skip_path() && !has_plugin_pages() {
+            let label = if config().skip_path && !has_plugin_pages() {
                 "install.install"
             } else {
                 "install.next"
             };
-            right.push(primary(&t.get(label), model, set, feed, !model.busy));
+            primary(&t.get(label), model, set, feed, !model.busy)
         }
         Phase::Choose => {
             // With plugin pages pending, this advances instead of installing.
@@ -525,17 +505,9 @@ fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed) -> Element {
                 "install.install"
             };
             let enabled = !model.busy && !blocks_install(&model.path);
-            right.push(primary(&t.get(label), model, set, feed, enabled));
+            primary(&t.get(label), model, set, feed, enabled)
         }
-        Phase::Plugin => {
-            right.push(primary(
-                &t.get("install.next"),
-                model,
-                set,
-                feed,
-                !model.busy,
-            ));
-        }
+        Phase::Plugin => primary(&t.get("install.next"), model, set, feed, !model.busy),
         Phase::Done | Phase::Error => {
             let finish = {
                 let model = model.clone();
@@ -546,21 +518,18 @@ fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed) -> Element {
                     super::close_window();
                 }
             };
-            right.push(
-                button(t.get("install.finish"))
-                    .accent()
-                    .on_click(finish)
-                    .width(120.0)
-                    .into(),
-            );
+            Button::new()
+                .style(ButtonStyle::Accent)
+                .on_click(finish)
+                .width(120.0)
+                .content(t.get("install.finish"))
         }
-        Phase::Progress => {}
-    }
+        Phase::Progress => View::empty(),
+    };
 
-    if matches!(
-        model.phase,
-        Phase::License | Phase::Choose | Phase::Plugin | Phase::Progress
-    ) {
+    let cancel = if matches!(model.phase, Phase::Done | Phase::Error) {
+        View::empty()
+    } else {
         let cancel = on(model, set, |m| {
             if m.phase == Phase::Progress {
                 // Confirm first, so the worker can roll back cleanly.
@@ -569,62 +538,52 @@ fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed) -> Element {
                 super::close_window();
             }
         });
-        right.push(
-            button(t.get("install.cancel"))
-                .on_click(cancel)
-                .width(120.0)
-                .into(),
-        );
-    }
+        Button::new()
+            .on_click(cancel)
+            .width(120.0)
+            .content(t.get("install.cancel"))
+    };
 
-    let mut cells: Vec<Element> = Vec::new();
-    if show_back(model) {
-        let back = back_handler(model, set);
-        cells.push(
-            button(t.get("install.back"))
-                .on_click(back)
-                .enabled(!model.busy)
-                .width(100.0)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .grid_column(0)
-                .into(),
-        );
-    }
-    cells.push(
-        hstack(right)
-            .spacing(10.0)
-            .horizontal_alignment(HorizontalAlignment::Right)
-            .grid_column(1)
-            .into(),
-    );
+    let back = if show_back(model) {
+        Button::new()
+            .on_click(back_handler(model, set))
+            .is_enabled(!model.busy)
+            .width(100.0)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .grid_column(0)
+            .content(t.get("install.back"))
+    } else {
+        View::empty()
+    };
 
-    grid(cells)
+    Grid::new()
         .columns([GridLength::Auto, GridLength::STAR])
-        .padding(Thickness::new(PAD, 8.0, PAD, PAD))
-        .into()
+        .margin(Thickness::new(PAD, 8.0, PAD, PAD))
+        .children((
+            back,
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(10.0)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .grid_column(1)
+                .children((main, cancel)),
+        ))
 }
 
-fn primary(
-    label: &str,
-    model: &Model,
-    set: &SetState<Model>,
-    feed: &Feed,
-    enabled: bool,
-) -> Element {
-    let handler = next_handler(model, set, feed);
-    button(label.to_string())
-        .accent()
-        .enabled(enabled)
-        .on_click(handler)
+fn primary(label: &str, model: &Model, set: &SetState<Model>, feed: &Feed, enabled: bool) -> View {
+    Button::new()
+        .style(ButtonStyle::Accent)
+        .is_enabled(enabled)
+        .on_click(next_handler(model, set, feed))
         .width(110.0)
-        .into()
+        .content(label)
 }
 
 fn show_back(model: &Model) -> bool {
     match model.phase {
-        Phase::Choose => !skip_license(),
+        Phase::Choose => !config().skip_license,
         Phase::Plugin => {
-            let has_builtin = !skip_path() || !skip_license();
+            let has_builtin = !config().skip_path || !config().skip_license;
             WIZARD.with(|w| {
                 w.borrow()
                     .as_ref()
@@ -645,7 +604,7 @@ fn back_handler(model: &Model, set: &SetState<Model>) -> impl Fn() + 'static {
                 Some(Step::Show) => refresh_page(m),
                 // Out of the first plugin page, back to the built-in flow.
                 Some(Step::Exit) => {
-                    m.phase = if !skip_path() {
+                    m.phase = if !config().skip_path {
                         Phase::Choose
                     } else {
                         Phase::License
@@ -669,7 +628,7 @@ fn next_handler(model: &Model, set: &SetState<Model>, feed: &Feed) -> impl Fn() 
             Phase::License => {
                 if !m.license_accepted {
                     m.dialog = Some(Dialog::Warn(tr().get("install.must_accept")));
-                } else if !skip_path() {
+                } else if !config().skip_path {
                     m.phase = Phase::Choose;
                 } else if has_plugin_pages() {
                     begin_plugin_wizard(&mut m, &feed);
@@ -723,13 +682,13 @@ fn start_flow(m: &mut Model, feed: &Feed) {
         apply_preview(m, phase, feed);
         return;
     }
-    if skip_license() && skip_path() {
+    if config().skip_license && config().skip_path {
         if has_plugin_pages() {
             begin_plugin_wizard(m, feed);
         } else {
             commit_install(m, feed);
         }
-    } else if skip_license() {
+    } else if config().skip_license {
         m.phase = Phase::Choose;
     } else {
         m.phase = Phase::License;
@@ -775,9 +734,9 @@ fn act_step(m: &mut Model, step: Step, feed: &Feed) {
         Step::Install => commit_install(m, feed),
         Step::Stay => {}
         Step::Exit => {
-            m.phase = if !skip_path() {
+            m.phase = if !config().skip_path {
                 Phase::Choose
-            } else if !skip_license() {
+            } else if !config().skip_license {
                 Phase::License
             } else {
                 m.phase
@@ -847,9 +806,9 @@ fn apply_signal(m: &mut Model, signal: &Signal, feed: &Feed) -> bool {
             m.busy = false;
             super::set_install_running(false);
             // Checked means on when the launch flag is set or an exe is known.
-            m.launch = launch_option() == LaunchOption::Checked
-                && (super::model::LAUNCH_FLAG.with(|l| *l.borrow())
-                    || with_payload(|p| p.manifest.exe.as_ref().is_some_and(|s| !s.is_empty())));
+            m.launch = payload().launch_option == LaunchOption::Checked
+                && (config().launch
+                    || (payload().manifest.exe.as_ref()).is_some_and(|s| !s.is_empty()));
         }
         Signal::Error(text) => {
             m.error_text = text.clone();
@@ -868,7 +827,7 @@ fn apply_signal(m: &mut Model, signal: &Signal, feed: &Feed) -> bool {
         Signal::PermDenied(path) => {
             m.busy = false;
             super::set_install_running(false);
-            if !skip_path() {
+            if !config().skip_path {
                 m.phase = Phase::Choose;
                 m.dialog = Some(Dialog::Warn(tr().get("install.perm_denied_path")));
             } else {
@@ -911,7 +870,7 @@ fn apply_signal(m: &mut Model, signal: &Signal, feed: &Feed) -> bool {
 /// Stays mounted for the window's whole life with `is_open` bound to the model.
 /// WinUI only animates a dialog open on the transition, so inserting a fresh
 /// already-open one never shows it.
-fn dialog(model: &Model, set: &SetState<Model>) -> Element {
+fn dialog(model: &Model, set: &SetState<Model>) -> View {
     let t = tr();
     let (open, text, confirm) = match &model.dialog {
         Some(Dialog::Warn(text)) => (true, text.clone(), false),
@@ -933,24 +892,22 @@ fn dialog(model: &Model, set: &SetState<Model>) -> Element {
             set.call(next);
         }
     };
-    Element::from(
-        ContentDialog::new()
-            .title(t.get("install.msg_caption"))
-            // An empty label hides the button, so Yes/No is confirm-only.
-            .primary_button_text(if confirm {
-                t.get("install.yes")
-            } else {
-                String::new()
-            })
-            .close_button_text(if confirm {
-                t.get("install.no")
-            } else {
-                t.get("install.ok")
-            })
-            .is_open(open)
-            .on_closed(dismiss)
-            .content(soft_wrap(&text, DIALOG_WRAP_COLS)),
-    )
+    ContentDialog::new()
+        .title(t.get("install.msg_caption"))
+        // An empty label hides the button, so Yes/No is confirm-only.
+        .primary_button_text(if confirm {
+            t.get("install.yes")
+        } else {
+            String::new()
+        })
+        .close_button_text(if confirm {
+            t.get("install.no")
+        } else {
+            t.get("install.ok")
+        })
+        .is_open(open)
+        .on_closed(dismiss)
+        .content(soft_wrap(&text, DIALOG_WRAP_COLS))
 }
 
 // ---- Shared predicates ---------------------------------------------------
@@ -984,7 +941,12 @@ fn on_string(
 }
 
 fn blocks_install(path: &str) -> bool {
-    crate::ui::dest::should_block_nonempty(restriction(), skip_path(), &default_path(), path)
+    crate::ui::dest::should_block_nonempty(
+        payload().install_dir_restriction,
+        config().skip_path,
+        &config().default_path.to_string_lossy(),
+        path,
+    )
 }
 
 /// Roughly what fits a default `ContentDialog` at the body type ramp.

@@ -13,12 +13,7 @@ mod wizard_state;
 mod worker;
 
 use anyhow::Result;
-use model::{
-    BANNER_DARK_URI, BANNER_URI, DEFAULT_PATH, LAUNCH_FLAG, PAYLOAD, RESTRICTION, SIGNAL_SINK,
-    SKIP_LICENSE, SKIP_PATH, Signal, WIZARD,
-};
-use std::cell::RefCell;
-use std::path::PathBuf;
+use model::{SIGNAL_SINK, Signal, WIZARD};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -30,12 +25,6 @@ use windows_reactor::{
 };
 use winui_support::window::WindowHandle;
 
-thread_local! {
-    /// Holds staged temp files (banner, icon) for the whole run.
-    static STAGED: RefCell<Vec<Box<dyn std::any::Any>>> = const { RefCell::new(Vec::new()) };
-    static ICON_URI: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
 /// Published once the window is up, for UAC parenting and the close guard.
 static MAIN_HWND: WindowHandle = WindowHandle::new();
 
@@ -46,30 +35,8 @@ const SUBCLASS_ID: usize = 0x1_5A11;
 pub use winui_support::available;
 use winui_support::launch_app;
 
-/// `Ok(false)` means no Windows App SDK runtime; run the Win32 wizard instead.
-pub fn run(
-    loaded: crate::payload::LoadedPayload,
-    default_path: PathBuf,
-    launch_flag: bool,
-    already_installed: bool,
-    translator: common::i18n::Translator,
-    ui_plugins: Option<crate::extract::UiPlugins>,
-) -> Result<bool> {
+pub fn run(ui_plugins: Option<crate::extract::UiPlugins>) -> Result<()> {
     MAIN_HWND.reset();
-    // An existing install fixes the target folder: a patch must land there and a
-    // reinstall must not make a second copy. So Choose is always skipped then.
-    let skip_license = loaded.payload.skip_license;
-    let skip_path = loaded.payload.skip_path || already_installed;
-
-    seed_config(
-        &loaded,
-        &default_path,
-        launch_flag,
-        skip_license,
-        skip_path,
-        translator,
-    );
-
     // Shared with every background query, so a detached one can still read it.
     let _ui_guard = ui_plugins.map(|u| {
         let tmp = Arc::new(u.tmp);
@@ -84,74 +51,15 @@ pub fn run(
         tmp
     });
 
-    launch_app::<wizard::WizardApp>(())
+    launch_app::<wizard::WizardApp>(())?;
+    Ok(())
 }
 
-/// Run the compact auto-update UI. `Ok(false)` = fall back to Win32.
-pub fn run_minimal(
-    loaded: crate::payload::LoadedPayload,
-    install_dir: PathBuf,
-    launch: bool,
-    translator: common::i18n::Translator,
-) -> Result<bool> {
+/// Run the compact auto-update UI.
+pub fn run_minimal() -> Result<()> {
     MAIN_HWND.reset();
-    seed_config(&loaded, &install_dir, launch, true, true, translator);
-    stage_product_icon();
-    minimal::set_job(loaded, install_dir, launch);
-    launch_app::<minimal::Minimal>(())
-}
-
-/// Reactor runs on the calling thread, so these thread-locals are the ones the
-/// render function reads.
-fn seed_config(
-    loaded: &crate::payload::LoadedPayload,
-    default_path: &std::path::Path,
-    launch_flag: bool,
-    skip_license: bool,
-    skip_path: bool,
-    translator: common::i18n::Translator,
-) {
-    PAYLOAD.with(|p| *p.borrow_mut() = Some(loaded.payload.clone()));
-    LAUNCH_FLAG.with(|l| *l.borrow_mut() = launch_flag);
-    SKIP_LICENSE.with(|s| *s.borrow_mut() = skip_license);
-    SKIP_PATH.with(|s| *s.borrow_mut() = skip_path);
-    RESTRICTION.with(|r| *r.borrow_mut() = loaded.payload.install_dir_restriction);
-    DEFAULT_PATH.with(|d| *d.borrow_mut() = default_path.to_string_lossy().into_owned());
-    model::set_translator(translator);
-    stage_banner(loaded.banner_png.as_deref(), Theme::Light);
-    stage_banner(loaded.banner_dark_png.as_deref(), Theme::Dark);
-}
-
-/// Which banner slot a PNG fills.
-#[derive(Clone, Copy)]
-enum Theme {
-    Light,
-    Dark,
-}
-
-fn stage_banner(png: Option<&[u8]>, theme: Theme) {
-    let Some(png) = png.filter(|b| !b.is_empty()) else {
-        return;
-    };
-    let (name, slot) = match theme {
-        Theme::Light => ("banner", &BANNER_URI),
-        Theme::Dark => ("banner-dark", &BANNER_DARK_URI),
-    };
-    if let Some(staged) = banner::StagedBanner::write(png, name) {
-        slot.with(|b| *b.borrow_mut() = Some(staged.uri()));
-        STAGED.with(|s| s.borrow_mut().push(Box::new(staged)));
-    }
-}
-
-fn stage_product_icon() {
-    if let Some(staged) = icon::stage_own_icon() {
-        ICON_URI.with(|i| *i.borrow_mut() = Some(staged.uri()));
-        STAGED.with(|s| s.borrow_mut().push(Box::new(staged)));
-    }
-}
-
-pub(super) fn staged_icon_uri() -> Option<String> {
-    ICON_URI.with(|i| i.borrow().clone())
+    launch_app::<minimal::Minimal>(true)?;
+    Ok(())
 }
 
 /// Called from the first render, by which point the window exists.
@@ -242,114 +150,20 @@ pub(super) fn path_line(text: &str, cell: impl Fn(TextBlock) -> TextBlock) -> Vi
         ))
 }
 
-/// Dev-only: render one view with sample data, no payload needed.
+/// Dev-only: render one view, with no install worker.
 #[cfg(debug_assertions)]
-pub fn preview(view: &str, translator: common::i18n::Translator) -> Result<bool> {
-    let payload = crate::ui::sample_payload(view);
-    PAYLOAD.with(|p| *p.borrow_mut() = Some(payload));
-    LAUNCH_FLAG.with(|l| *l.borrow_mut() = true);
-    DEFAULT_PATH.with(|d| *d.borrow_mut() = r"C:\Program Files\Sample App".to_string());
-    model::set_translator(translator);
-
-    // Iterate on the banners without packing a full installer.
-    for (var, theme) in [
-        ("INSTALLWAY_PREVIEW_BANNER", Theme::Light),
-        ("INSTALLWAY_PREVIEW_BANNER_DARK", Theme::Dark),
-    ] {
-        if let Some(path) = std::env::var_os(var) {
-            match std::fs::read(&path) {
-                Ok(bytes) => stage_banner(Some(&bytes), theme),
-                Err(e) => eprintln!(
-                    "preview banner {}: {e}",
-                    std::path::Path::new(&path).display()
-                ),
-            }
-        }
-    }
-
+pub fn preview(view: &str) -> Result<()> {
     if view == "minimal" {
-        stage_product_icon();
-        return launch_app::<minimal::Minimal>(());
+        launch_app::<minimal::Minimal>(false)?;
+        return Ok(());
     }
-
-    // A canned page exercises the dynamic renderer with no real plugin.
     if view.starts_with("plugin") {
-        WIZARD.with(|w| *w.borrow_mut() = Some(wizard_state::Wizard::canned(vec![sample_step()])));
+        WIZARD.with(|w| {
+            *w.borrow_mut() = Some(wizard_state::Wizard::canned(vec![crate::ui::sample_step()]))
+        });
     }
 
     wizard::set_preview_phase(view);
-    launch_app::<wizard::WizardApp>(())
-}
-
-#[cfg(debug_assertions)]
-fn sample_step() -> common::model::page_step::PageStep {
-    use common::model::choice_option::ChoiceOption;
-    use common::model::choice_style::ChoiceStyle;
-    use common::model::page_step::PageStep;
-    use common::model::plugin_page::PluginPage;
-    use common::model::plugin_widget::PluginWidget;
-
-    PageStep::Page {
-        page: PluginPage {
-            id: "region".into(),
-            title: "Choose your country".into(),
-            subtitle: "Sample plugin page (preview)".into(),
-            widgets: vec![
-                PluginWidget::Label {
-                    id: String::new(),
-                    text: "Where will you use this app?".into(),
-                },
-                PluginWidget::SingleChoice {
-                    id: "country".into(),
-                    label: "Country".into(),
-                    options: vec![
-                        ChoiceOption {
-                            label: "France".into(),
-                            value: "FR".into(),
-                        },
-                        ChoiceOption {
-                            label: "DOM-TOM".into(),
-                            value: "DOM".into(),
-                        },
-                        ChoiceOption {
-                            label: "Other".into(),
-                            value: "XX".into(),
-                        },
-                    ],
-                    style: ChoiceStyle::Radio,
-                    default: "FR".into(),
-                    required: true,
-                },
-                PluginWidget::Text {
-                    id: "license".into(),
-                    label: "License key".into(),
-                    default: String::new(),
-                    required: false,
-                    placeholder: "optional".into(),
-                    password: true,
-                    number: false,
-                    multiline: false,
-                },
-                PluginWidget::MultiChoice {
-                    id: "addons".into(),
-                    label: "Optional add-ons".into(),
-                    options: vec![
-                        ChoiceOption {
-                            label: "Documentation".into(),
-                            value: "docs".into(),
-                        },
-                        ChoiceOption {
-                            label: "Samples".into(),
-                            value: "samples".into(),
-                        },
-                    ],
-                    default: vec!["docs".into()],
-                    required: false,
-                },
-            ],
-            buttons: true,
-        },
-        notice: String::new(),
-        back: true,
-    }
+    launch_app::<wizard::WizardApp>(())?;
+    Ok(())
 }
