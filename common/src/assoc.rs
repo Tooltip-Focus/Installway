@@ -13,10 +13,10 @@
 //! ```
 
 use crate::model::file_assoc::FileAssoc;
-use crate::registry::{close, create_registry_key, delete_tree, read_default, set_sz};
+use crate::registry::{delete_tree, is_sz, root, set_sz};
 use std::collections::HashSet;
 
-use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use windows::Win32::System::Registry::HKEY;
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
 /// Deterministic ProgID for a (product_id, extension) pair, e.g.
@@ -50,84 +50,63 @@ pub fn stale(prior: &[FileAssoc], current: &[FileAssoc]) -> Vec<FileAssoc> {
         .collect()
 }
 
-/// Register associations. `machine` writes under `HKLM\Software\Classes`
-/// (system-wide, needs admin) instead of `HKCU\Software\Classes`, so a
-/// machine-wide install is visible to every usern not just the (elevated) admin
-/// account that ran the installer. Each `icon` must already be expanded.
+/// Each `icon` must already be expanded.
 pub fn register(product_id: &str, exe_path: &str, assocs: &[FileAssoc], machine: bool) {
     if assocs.is_empty() {
         return;
     }
-    let root = class_root(machine);
     for a in assocs {
         let ext = normalize_ext(&a.ext);
         let progid = progid_for(product_id, &ext);
-
-        // ProgID class
-        if let Ok(h) = create_registry_key(root, &format!(r"Software\Classes\{}", progid)) {
-            set_sz(h, "", &a.description);
-            close(h);
+        match register_one(root(machine), &ext, &progid, exe_path, a) {
+            Ok(()) => crate::log::info(format!(
+                "associated {ext} -> {progid} ({exe_path}, icon {},{})",
+                a.icon, a.icon_index
+            )),
+            Err(e) => crate::log::warn(format!("could not associate {ext} -> {progid}: {e}")),
         }
-        if let Ok(h) =
-            create_registry_key(root, &format!(r"Software\Classes\{}\DefaultIcon", progid))
-        {
-            set_sz(h, "", &format!("\"{}\",{}", a.icon, a.icon_index));
-            close(h);
-        }
-        if let Ok(h) = create_registry_key(
-            root,
-            &format!(r"Software\Classes\{}\shell\open\command", progid),
-        ) {
-            set_sz(h, "", &format!("\"{}\" \"%1\"", exe_path));
-            close(h);
-        }
-        // Extension -> ProgID
-        if let Ok(h) = create_registry_key(root, &format!(r"Software\Classes\{}", ext)) {
-            set_sz(h, "", &progid);
-            close(h);
-        }
-
-        crate::log::info(format!(
-            "associated {} -> {} ({}, icon {},{})",
-            ext, progid, exe_path, a.icon, a.icon_index
-        ));
     }
     notify_assoc_changed();
 }
 
-/// Remove associations. `machine` must match the value used at `register` time so
-/// the right hive is cleaned (`HKLM` for machine-wide, else `HKCU`).
+/// The extension comes last, so it never points at a half-written ProgID.
+fn register_one(
+    root: HKEY,
+    ext: &str,
+    progid: &str,
+    exe_path: &str,
+    a: &FileAssoc,
+) -> windows::core::Result<()> {
+    let class = class_key(progid);
+    let icon = format!("\"{}\",{}", a.icon, a.icon_index);
+    let command = format!("\"{exe_path}\" \"%1\"");
+    set_sz(root, &class, "", &a.description)?;
+    set_sz(root, &format!(r"{class}\DefaultIcon"), "", &icon)?;
+    set_sz(root, &format!(r"{class}\shell\open\command"), "", &command)?;
+    set_sz(root, &class_key(ext), "", progid)
+}
+
+/// `machine` must match the value given to [`register`].
 pub fn unregister(product_id: &str, assocs: &[FileAssoc], machine: bool) {
     if assocs.is_empty() {
         return;
     }
-    let root = class_root(machine);
+    let root = root(machine);
     for a in assocs {
         let ext = normalize_ext(&a.ext);
         let progid = progid_for(product_id, &ext);
-
-        // Only clear the extension default if it still points at us.
-        if read_default(root, &format!(r"Software\Classes\{}", ext)).as_deref()
-            == Some(progid.as_str())
-        {
-            delete_tree(root, &format!(r"Software\Classes\{}", ext));
+        let points_at_us = is_sz(root, &class_key(&ext), "", &progid);
+        if points_at_us {
+            delete_tree(root, &class_key(&ext));
         }
-        delete_tree(root, &format!(r"Software\Classes\{}", progid));
-        crate::log::info(format!("removed association {} ({})", ext, progid));
+        delete_tree(root, &class_key(&progid));
+        crate::log::info(format!("removed association {ext} ({progid})"));
     }
     notify_assoc_changed();
 }
 
-// ---- Hive selection / shell notify --------------------------------------
-
-/// Root for the `Software\Classes` tree: `HKLM` for a machine-wide (admin)
-/// install, else the per-user `HKCU`.
-fn class_root(machine: bool) -> HKEY {
-    if machine {
-        HKEY_LOCAL_MACHINE
-    } else {
-        HKEY_CURRENT_USER
-    }
+fn class_key(name: &str) -> String {
+    format!(r"Software\Classes\{name}")
 }
 
 fn notify_assoc_changed() {

@@ -537,19 +537,13 @@ fn register_uninstall(
     machine: bool,
     install_bytes: u64,
 ) -> Result<()> {
-    use common::registry::{close, create_registry_key, set_sz, set_value};
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD};
+    use common::registry::{set_dword, set_sz};
 
-    let root = if machine {
-        HKEY_LOCAL_MACHINE
-    } else {
-        HKEY_CURRENT_USER
-    };
-    let sub = format!(
+    let root = common::registry::root(machine);
+    let key = format!(
         r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{}",
         info.registry_key
     );
-    let hkey = create_registry_key(root, &sub).context("RegCreateKeyEx failed")?;
 
     // The app's own exe carries the product icon; the uninstaller exe is the
     // fallback when the build declares no exe.
@@ -576,13 +570,12 @@ fn register_uninstall(
         ("NoModify", "1"),
         ("NoRepair", "1"),
     ] {
-        set_sz(hkey, name, value);
+        set_sz(root, &key, name, value).with_context(|| format!("registry: set {name}"))?;
     }
     let est_kb = (install_bytes / 1024) as u32;
     if est_kb > 0 {
-        set_value(hkey, "EstimatedSize", REG_DWORD, &est_kb.to_le_bytes());
+        set_dword(root, &key, "EstimatedSize", est_kb).context("registry: set EstimatedSize")?;
     }
-    close(hkey);
     Ok(())
 }
 
