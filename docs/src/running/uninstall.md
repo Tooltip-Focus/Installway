@@ -36,8 +36,8 @@ Uninstalling runs `uninstall.exe`, which:
    [file associations](../packaging/associations.md) that still point at our
    ProgID, and the [registry entries](../packaging/registry.md) it wrote
    (anti-stomp; empty created keys are pruned).
-5. Removes `version.json` and `installer_manifest.json`, then the folders
-   the [install folder policy](#the-install-folder) allows.
+5. Removes the empty folders the
+   [install folder policy](#the-install-folder) allows.
 6. Deletes the Uninstall registry entry, in `HKCU` or `HKLM` to match the
    install.
 7. Spawns a second-stage copy of itself from `%TEMP%` that applies the

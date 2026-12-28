@@ -5,7 +5,6 @@
 
 use anyhow::{Context, Result};
 use common::model::install_info::InstallInfo;
-use common::model::manifest::Manifest;
 use common::paths::{path_components, path_under};
 use common::utils::{FS_RETRIES, FS_RETRY_DELAY, wide};
 use std::fs;
@@ -85,20 +84,6 @@ fn remove_file_robust(path: &Path) -> Removal {
     } else {
         Removal::Stuck
     }
-}
-
-/// Remove state files written into the application directory by the installer
-/// (`version.json`, `installer_manifest.json`). Returns the count handled
-/// (removed now or queued for reboot).
-pub fn remove_app_state_files(app_dir: &Path) -> usize {
-    let mut count = 0;
-    for extra in ["version.json", Manifest::FILE] {
-        let p = app_dir.join(extra);
-        if matches!(remove_file_robust(&p), Removal::Removed | Removal::Pending) {
-            count += 1;
-        }
-    }
-    count
 }
 
 /// Robustly remove a single payload file, logging if it stays stuck. For the
@@ -262,24 +247,16 @@ mod tests {
     }
 
     #[test]
-    fn remove_one_payload_and_state_files() {
+    fn remove_one_payload_removes_and_tolerates_missing() {
         let d = tempfile::tempdir().unwrap();
         let app = d.path();
         fs::create_dir_all(app.join("bin")).unwrap();
         fs::write(app.join("bin").join("a.exe"), b"x").unwrap();
-        fs::write(app.join("version.json"), b"{}").unwrap();
-        fs::write(app.join("installer_manifest.json"), b"{}").unwrap();
 
         // One call per manifest entry, the way `do_cleanup` drives it.
         remove_one_payload(&app.join("bin").join("a.exe"));
         assert!(!app.join("bin").join("a.exe").exists());
         // A payload the user already deleted is a no-op, not a failure.
         remove_one_payload(&app.join("bin").join("gone.exe"));
-
-        assert_eq!(remove_app_state_files(app), 2);
-        assert!(!app.join("version.json").exists());
-        assert!(!app.join("installer_manifest.json").exists());
-        // Re-running over an already-clean dir handles nothing.
-        assert_eq!(remove_app_state_files(app), 0);
     }
 }

@@ -92,7 +92,6 @@ pub(crate) fn build_full(
         files: entries,
         deleted_files: Vec::new(),
         full_size,
-        total_patch_size: 0,
         features: Vec::new(),
         default_features: Vec::new(),
         feature_mode: Default::default(),
@@ -233,11 +232,6 @@ pub(crate) fn build_patch(
         .collect::<Result<Vec<_>>>()?;
 
     let total_full_size: u64 = work.iter().map(|w| w.entry.size).sum();
-    let total_patch_size: u64 = work
-        .iter()
-        .filter_map(|w| w.entry.patch.as_ref())
-        .map(|p| p.size)
-        .sum();
 
     let mut entries: HashMap<String, FileEntry> = HashMap::new();
     let mut full_paths: Vec<String> = Vec::new();
@@ -260,7 +254,6 @@ pub(crate) fn build_patch(
         files: entries,
         deleted_files,
         full_size: total_full_size,
-        total_patch_size,
         features: Vec::new(),
         default_features: Vec::new(),
         feature_mode: Default::default(),

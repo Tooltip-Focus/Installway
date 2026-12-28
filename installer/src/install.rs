@@ -744,6 +744,12 @@ mod tests {
 
     fn payload_with(shortcuts: Vec<ShortcutEntry>) -> InstallerPayload {
         InstallerPayload {
+            product: "P".into(),
+            to_version: "1.1".into(),
+            manifest: Manifest {
+                exe: Some("a.exe".into()),
+                ..Default::default()
+            },
             shortcuts,
             ..Default::default()
         }
@@ -812,7 +818,7 @@ mod tests {
                 assoc("res/doc.dll", 2),
                 assoc(r"D:\icons\x.dll", -101),
             ],
-            ..Default::default()
+            ..payload_with(Vec::new())
         };
         let out = expand_assocs(&p, dir);
         let icons: Vec<&str> = out.iter().map(|a| a.icon.as_str()).collect();

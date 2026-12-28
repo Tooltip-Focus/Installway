@@ -18,9 +18,7 @@ use crate::ui::license_markdown::{self, BUILT_IN_LICENSE, Block, BlockKind};
 use crate::ui::wizard_engine::Step;
 use common::model::launch_option::LaunchOption;
 use common::model::payload_kind::PayloadKind;
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::time::Duration;
 use windows_reactor::*;
 use winui_support::compat::{
@@ -32,8 +30,6 @@ pub(super) const WIN_W: f64 = 700.0;
 pub(super) const WIN_H: f64 = 540.0;
 const BANNER_H: f64 = 72.0;
 const PAD: f64 = 24.0;
-
-pub(super) type HookRef<T> = Rc<RefCell<T>>;
 
 #[derive(Clone)]
 pub(super) struct SetState<T>(Callback<T>);
@@ -53,7 +49,6 @@ pub(super) enum Message {
 pub(super) struct WizardApp {
     model: Model,
     feed: Feed,
-    seq: HookRef<u64>,
     attached: bool,
     scheme: ColorScheme,
 }
@@ -90,15 +85,13 @@ impl Component for WizardApp {
             signal: Default::default(),
             progress: Default::default(),
         };
-        let seq = Rc::new(RefCell::new(0));
         let mut model = Model::new(Path::new(&default_path()));
-        start_flow(&mut model, &feed, &seq);
+        start_flow(&mut model, &feed);
         super::attach_window(feed.signal.clone());
         Self::poll(context);
         Self {
             model,
             feed,
-            seq,
             attached: false,
             scheme: ColorScheme::Light,
         }
@@ -116,7 +109,7 @@ impl Component for WizardApp {
                 self.model.progress = self.feed.progress.get();
                 let signal = self.feed.signal.take();
                 if signal != Signal::None {
-                    _ = apply_signal(&mut self.model, &signal, &self.feed, &self.seq);
+                    _ = apply_signal(&mut self.model, &signal, &self.feed);
                 }
                 Self::poll(context);
             }
@@ -138,7 +131,7 @@ impl Component for WizardApp {
             Element::from(title_bar).grid_row(0),
             banner(&model, self.scheme).grid_row(1),
             content(&model, &set).grid_row(2),
-            buttons(&model, &set, &self.feed, &self.seq).grid_row(3),
+            buttons(&model, &set, &self.feed).grid_row(3),
             dialog(&model, &set),
         ];
 
@@ -505,7 +498,7 @@ fn error_view(model: &Model) -> Element {
 
 // ---- Button row ----------------------------------------------------------
 
-fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed, seq: &HookRef<u64>) -> Element {
+fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed) -> Element {
     // An auto-run page drives itself, so it gets no nav at all.
     if model.phase == Phase::Plugin && model.auto_run {
         return vstack(()).height(56.0).into();
@@ -522,7 +515,7 @@ fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed, seq: &HookRef<u64>
             } else {
                 "install.next"
             };
-            right.push(primary(&t.get(label), model, set, feed, seq, !model.busy));
+            right.push(primary(&t.get(label), model, set, feed, !model.busy));
         }
         Phase::Choose => {
             // With plugin pages pending, this advances instead of installing.
@@ -532,7 +525,7 @@ fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed, seq: &HookRef<u64>
                 "install.install"
             };
             let enabled = !model.busy && !blocks_install(&model.path);
-            right.push(primary(&t.get(label), model, set, feed, seq, enabled));
+            right.push(primary(&t.get(label), model, set, feed, enabled));
         }
         Phase::Plugin => {
             right.push(primary(
@@ -540,7 +533,6 @@ fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed, seq: &HookRef<u64>
                 model,
                 set,
                 feed,
-                seq,
                 !model.busy,
             ));
         }
@@ -559,7 +551,6 @@ fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed, seq: &HookRef<u64>
                     .accent()
                     .on_click(finish)
                     .width(120.0)
-                    .with_key("btn-primary")
                     .into(),
             );
         }
@@ -578,13 +569,10 @@ fn buttons(model: &Model, set: &SetState<Model>, feed: &Feed, seq: &HookRef<u64>
                 super::close_window();
             }
         });
-        // Keyed, or entering Progress morphs the accent primary into Cancel and
-        // leaves it wearing the accent style.
         right.push(
             button(t.get("install.cancel"))
                 .on_click(cancel)
                 .width(120.0)
-                .with_key("btn-cancel")
                 .into(),
         );
     }
@@ -621,16 +609,14 @@ fn primary(
     model: &Model,
     set: &SetState<Model>,
     feed: &Feed,
-    seq: &HookRef<u64>,
     enabled: bool,
 ) -> Element {
-    let handler = next_handler(model, set, feed, seq);
+    let handler = next_handler(model, set, feed);
     button(label.to_string())
         .accent()
         .enabled(enabled)
         .on_click(handler)
         .width(110.0)
-        .with_key("btn-primary")
         .into()
 }
 
@@ -673,16 +659,10 @@ fn back_handler(model: &Model, set: &SetState<Model>) -> impl Fn() + 'static {
 }
 
 /// Validates the current phase, then advances or hands off to a worker.
-fn next_handler(
-    model: &Model,
-    set: &SetState<Model>,
-    feed: &Feed,
-    seq: &HookRef<u64>,
-) -> impl Fn() + 'static {
+fn next_handler(model: &Model, set: &SetState<Model>, feed: &Feed) -> impl Fn() + 'static {
     let model = model.clone();
     let set = set.clone();
     let feed = feed.clone();
-    let seq = seq.clone();
     move || {
         let mut m = model.clone();
         match m.phase {
@@ -692,7 +672,7 @@ fn next_handler(
                 } else if !skip_path() {
                     m.phase = Phase::Choose;
                 } else if has_plugin_pages() {
-                    begin_plugin_wizard(&mut m, &feed, &seq);
+                    begin_plugin_wizard(&mut m, &feed);
                 } else {
                     commit_install(&mut m, &feed);
                 }
@@ -703,7 +683,7 @@ fn next_handler(
                     return;
                 }
                 if has_plugin_pages() {
-                    begin_plugin_wizard(&mut m, &feed, &seq);
+                    begin_plugin_wizard(&mut m, &feed);
                 } else {
                     commit_install(&mut m, &feed);
                 }
@@ -725,7 +705,7 @@ fn next_handler(
                         z.commit(m.answers.clone());
                     }
                 });
-                step_forward(&mut m, &feed, &seq);
+                step_forward(&mut m, &feed);
             }
             _ => {}
         }
@@ -736,16 +716,16 @@ fn next_handler(
 // ---- Flow control --------------------------------------------------------
 
 /// Pick the first interactive page.
-fn start_flow(m: &mut Model, feed: &Feed, seq: &HookRef<u64>) {
+fn start_flow(m: &mut Model, feed: &Feed) {
     // `--preview` never runs a worker; everything below would try to install.
     #[cfg(debug_assertions)]
     if let Some(phase) = preview_phase() {
-        apply_preview(m, phase, feed, seq);
+        apply_preview(m, phase, feed);
         return;
     }
     if skip_license() && skip_path() {
         if has_plugin_pages() {
-            begin_plugin_wizard(m, feed, seq);
+            begin_plugin_wizard(m, feed);
         } else {
             commit_install(m, feed);
         }
@@ -756,20 +736,20 @@ fn start_flow(m: &mut Model, feed: &Feed, seq: &HookRef<u64>) {
     }
 }
 
-fn begin_plugin_wizard(m: &mut Model, feed: &Feed, seq: &HookRef<u64>) {
+fn begin_plugin_wizard(m: &mut Model, feed: &Feed) {
     m.phase = Phase::Plugin;
-    step_forward(m, feed, seq);
+    step_forward(m, feed);
 }
 
 /// The canned preview wizard steps synchronously; a real one dispatches.
-fn step_forward(m: &mut Model, feed: &Feed, seq: &HookRef<u64>) {
+fn step_forward(m: &mut Model, feed: &Feed) {
     #[cfg(debug_assertions)]
     {
         let canned = WIZARD.with(|w| w.borrow().as_ref().map(|z| z.is_canned()).unwrap_or(false));
         if canned {
             let step = WIZARD.with(|w| w.borrow_mut().as_mut().map(|z| z.step_canned(|_| ())));
             if let Some(step) = step {
-                act_step(m, step, feed, seq);
+                act_step(m, step, feed);
             }
             return;
         }
@@ -780,13 +760,12 @@ fn step_forward(m: &mut Model, feed: &Feed, seq: &HookRef<u64>) {
         commit_install(m, feed);
         return;
     };
-    let tag = bump(seq);
-    if worker::dispatch_step(feed.clone(), args, tag) {
+    if worker::dispatch_step(feed.clone(), args) {
         m.busy = true;
     }
 }
 
-fn act_step(m: &mut Model, step: Step, feed: &Feed, seq: &HookRef<u64>) {
+fn act_step(m: &mut Model, step: Step, feed: &Feed) {
     match step {
         Step::Show => {
             m.phase = Phase::Plugin;
@@ -813,8 +792,7 @@ fn act_step(m: &mut Model, step: Step, feed: &Feed, seq: &HookRef<u64>) {
             let args = WIZARD.with(|w| w.borrow().as_ref().and_then(|z| z.step_args()));
             match args {
                 Some(args) => {
-                    let tag = bump(seq);
-                    if worker::dispatch_run(feed.clone(), args, tag, marquee) {
+                    if worker::dispatch_run(feed.clone(), args, marquee) {
                         m.busy = true;
                     }
                 }
@@ -824,9 +802,8 @@ fn act_step(m: &mut Model, step: Step, feed: &Feed, seq: &HookRef<u64>) {
     }
 }
 
-/// Bump the epoch so the render function reloads the page descriptor.
+/// Load the current plugin page's answers into the model.
 fn refresh_page(m: &mut Model) {
-    m.page_epoch = m.page_epoch.wrapping_add(1);
     m.answers = WIZARD
         .with(|w| w.borrow().as_ref().map(|z| z.page_answers()))
         .unwrap_or_default();
@@ -856,19 +833,13 @@ fn validate_path(m: &mut Model) -> bool {
     true
 }
 
-fn bump(seq: &HookRef<u64>) -> u64 {
-    let mut n = seq.borrow_mut();
-    *n = n.wrapping_add(1);
-    *n
-}
-
 // ---- Background signals --------------------------------------------------
 
 /// `false` when nothing changed, so the caller can skip the state write.
-fn apply_signal(m: &mut Model, signal: &Signal, feed: &Feed, seq: &HookRef<u64>) -> bool {
+fn apply_signal(m: &mut Model, signal: &Signal, feed: &Feed) -> bool {
     match signal {
         Signal::None => return false,
-        Signal::CloseRequested(_) => {
+        Signal::CloseRequested => {
             m.dialog = Some(Dialog::ConfirmCancel);
         }
         Signal::Done => {
@@ -912,7 +883,7 @@ fn apply_signal(m: &mut Model, signal: &Signal, feed: &Feed, seq: &HookRef<u64>)
             super::close_window();
             return false;
         }
-        Signal::PluginStep(_) => {
+        Signal::PluginStep => {
             m.busy = false;
             let outcome = QUERIED_STEP.lock().ok().and_then(|mut s| s.take());
             let Some(outcome) = outcome else {
@@ -924,11 +895,11 @@ fn apply_signal(m: &mut Model, signal: &Signal, feed: &Feed, seq: &HookRef<u64>)
                     .map(|z| z.apply_outcome(outcome, |_| ()))
             });
             match step {
-                Some(step) => act_step(m, step, feed, seq),
+                Some(step) => act_step(m, step, feed),
                 None => return false,
             }
         }
-        Signal::PluginProgress(v, _) => {
+        Signal::PluginProgress(v) => {
             m.plugin_progress = (*v).min(100);
         }
     }
@@ -1132,11 +1103,11 @@ fn preview_phase() -> Option<Phase> {
 }
 
 #[cfg(debug_assertions)]
-fn apply_preview(m: &mut Model, phase: Phase, feed: &Feed, seq: &HookRef<u64>) {
+fn apply_preview(m: &mut Model, phase: Phase, feed: &Feed) {
     m.phase = phase;
     match phase {
         // The canned wizard steps synchronously, so this lands on the page.
-        Phase::Plugin => begin_plugin_wizard(m, feed, seq),
+        Phase::Plugin => begin_plugin_wizard(m, feed),
         // Progress has its own hook, so seed it through the worker's setter.
         Phase::Progress => feed.progress.call(Progress {
             done: 7_700_000,

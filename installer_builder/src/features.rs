@@ -182,7 +182,6 @@ mod tests {
             files: m,
             deleted_files: vec![],
             full_size: 0,
-            total_patch_size: 0,
             features: vec![],
             default_features: vec![],
             feature_mode: Default::default(),

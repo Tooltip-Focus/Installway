@@ -42,7 +42,6 @@ serializer-determinism trap.
 | `to_version` | `String` | |
 | `min_installer_version` | `String` | Minimum stub version allowed to run this payload. Default `1.0.0`. |
 | `payload_blake3` | `String` | BLAKE3 of the payload archive, re-verified before extraction. |
-| `created_at_unix` | `i64` | |
 | `manifest` | `Manifest` | The per-file table; see below. |
 | `license_text` | `Option<String>` | UTF-8 EULA source rendered as CommonMark on the License page. |
 | `license_texts` | `BTreeMap<String, String>` | CommonMark EULA translations by UI language code; picked over `license_text` for that language. |
@@ -70,7 +69,6 @@ struct Manifest {
     files: HashMap<String, FileEntry>, // keyed by relative path
     deleted_files: Vec<String>,        // removed at install time (patches)
     full_size: u64,
-    total_patch_size: u64,
     features: Vec<String>,             // declared feature-pack ids
     default_features: Vec<String>,     // subset enabled by default on a fresh install
     feature_mode: FeatureMode,         // upgrade base: "sticky" (default) or "override"

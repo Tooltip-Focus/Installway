@@ -14,8 +14,8 @@ use crate::install as install_mod;
 use crate::ui::wizard_engine::{StepArgs, run_plugin_then_step, run_step_query};
 use common::plugin::InputsByPlugin;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread;
 
 /// The primary button stays enabled until the outcome lands, so a double-click
@@ -138,46 +138,40 @@ pub(super) fn start_elevated_install(feed: Feed, payload: PermError) {
 }
 
 /// `false` when a query is already in flight, so the caller leaves the model be.
-pub(super) fn dispatch_step(feed: Feed, args: StepArgs, seq: u64) -> bool {
+pub(super) fn dispatch_step(feed: Feed, args: StepArgs) -> bool {
     if QUERY_IN_FLIGHT.swap(true, Ordering::SeqCst) {
         return false;
     }
     thread::spawn(move || {
         let outcome = run_step_query(args);
-        park_and_signal(&feed, outcome, seq);
+        park_and_signal(&feed, outcome);
     });
     true
 }
 
 /// Run the current plugin's `installway_up`, then query the next step. Used by
 /// auto-run pages; with `!marquee` its `emit_progress` calls are relayed.
-pub(super) fn dispatch_run(feed: Feed, mut args: StepArgs, seq: u64, marquee: bool) -> bool {
+pub(super) fn dispatch_run(feed: Feed, mut args: StepArgs, marquee: bool) -> bool {
     if QUERY_IN_FLIGHT.swap(true, Ordering::SeqCst) {
         return false;
     }
     if !marquee {
         let signal = feed.signal.clone();
-        let progress_seq = Mutex::new(0u64);
-        args.on_progress = Some(Box::new(move |v| {
-            // Two identical percentages in a row must still wake the UI.
-            let mut n = progress_seq.lock().unwrap();
-            *n += 1;
-            signal.call(Signal::PluginProgress(v, *n));
-        }));
+        args.on_progress = Some(Box::new(move |v| signal.call(Signal::PluginProgress(v))));
     }
     thread::spawn(move || {
         let outcome = run_plugin_then_step(args);
-        park_and_signal(&feed, outcome, seq);
+        park_and_signal(&feed, outcome);
     });
     true
 }
 
-fn park_and_signal(feed: &Feed, outcome: crate::ui::wizard_engine::StepOutcome, seq: u64) {
+fn park_and_signal(feed: &Feed, outcome: crate::ui::wizard_engine::StepOutcome) {
     if let Ok(mut slot) = QUERIED_STEP.lock() {
         *slot = Some(outcome);
     }
     QUERY_IN_FLIGHT.store(false, Ordering::SeqCst);
-    feed.signal.call(Signal::PluginStep(seq));
+    feed.signal.call(Signal::PluginStep);
 }
 
 pub(super) fn launch_product(path: &std::path::Path) {
