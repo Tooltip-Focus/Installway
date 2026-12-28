@@ -10,7 +10,7 @@ the error text also prints to the console instead of a dialog.
 |---|---|
 | `0` | Success. |
 | `10` | Wrong installed version for this patch. The install is untouched; run the full installer instead. |
-| `1` | Any other failure: bad signature, installer stub older than `min_installer_version`, payload or file hash mismatch, disk full, permission error, cancellation, and so on. |
+| `1` | Any other failure: bad signature, payload or file hash mismatch, disk full, permission error, cancellation, and so on. |
 
 ### Handling code 10
 

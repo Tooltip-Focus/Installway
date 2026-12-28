@@ -41,9 +41,7 @@ Each installer carries overlapping guarantees:
 2. **BLAKE3 hash of the payload archive**, recorded in the signed manifest and
    re-verified before a single byte is extracted.
 3. **BLAKE3 hash per file**, checked after each write or patch apply.
-4. **Version floor** via `min_installer_version`: a stub that is too old
-   refuses the payload.
-5. **Patch pinning**: a patch installer refuses to run unless the installed
+4. **Patch pinning**: a patch installer refuses to run unless the installed
    version matches its `from_version`.
 
 Authenticode is not handled in code. You sign the final `.exe` with `signtool`

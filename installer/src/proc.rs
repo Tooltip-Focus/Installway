@@ -6,8 +6,7 @@
 //! Pre-check (`ensure_closed`): scan the whole install dir for running
 //! processes, then show a TaskDialog (Close and retry / Force close / Cancel).
 //! Headless callers (silent install, elevated worker) get a silent force-kill
-//! instead (hwnd_parent == 0). Reactive (`kill_if_running`): force-kill a
-//! specific exe locking a file (used when the uninstaller write fails).
+//! instead (hwnd_parent == 0).
 
 use anyhow::{Result, bail};
 use std::path::Path;
@@ -132,22 +131,6 @@ pub fn ensure_closed(
     }
 }
 
-/// Force-kill any process running `path`. Returns `true` if at least one was
-/// found. Used when the uninstaller exe is locked by a leftover running
-/// instance during re-install.
-pub fn kill_if_running(path: &Path) -> bool {
-    let target_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let pids = find_pids(path, &target_name);
-    if pids.is_empty() {
-        return false;
-    }
-    kill_pids(&pids);
-    true
-}
-
 // ---------------------------------------------------------------------------
 // Dialog
 // ---------------------------------------------------------------------------
@@ -240,46 +223,6 @@ fn find_pids_in_dir(dir: &Path) -> Vec<(u32, String)> {
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_else(|| wide_to_string(&entry.szExeFile));
                         out.push((pid, name));
-                    }
-                }
-                if Process32NextW(snapshot, &mut entry).is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = CloseHandle(snapshot);
-    }
-    out
-}
-
-/// Snapshot all processes; return pids matching `target_path` exactly.
-fn find_pids(target_path: &Path, target_name: &str) -> Vec<u32> {
-    let mut out = Vec::new();
-    let canon_target = std::fs::canonicalize(target_path).ok();
-    unsafe {
-        let snapshot = match CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
-            Ok(h) => h,
-            Err(_) => return out,
-        };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        if Process32FirstW(snapshot, &mut entry).is_ok() {
-            loop {
-                let name = wide_to_string(&entry.szExeFile).to_ascii_lowercase();
-                if name == *target_name {
-                    let pid = entry.th32ProcessID;
-                    if let Some(path) = process_image_path(pid) {
-                        let matches = match (&canon_target, std::fs::canonicalize(&path).ok()) {
-                            (Some(a), Some(b)) => a == &b,
-                            _ => path == *target_path,
-                        };
-                        if matches {
-                            out.push(pid);
-                        }
-                    } else {
-                        out.push(pid);
                     }
                 }
                 if Process32NextW(snapshot, &mut entry).is_err() {
@@ -404,12 +347,12 @@ unsafe extern "system" fn enum_cb(hwnd: HWND, _l: LPARAM) -> BOOL {
 fn is_alive(pid: u32) -> bool {
     unsafe {
         match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            Ok(h) if !h.is_invalid() => {
+            Ok(h) => {
                 let r = WaitForSingleObject(h, 0);
                 let _ = CloseHandle(h);
                 r != WAIT_OBJECT_0
             }
-            _ => false,
+            Err(_) => false,
         }
     }
 }

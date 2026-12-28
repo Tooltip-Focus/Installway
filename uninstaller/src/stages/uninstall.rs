@@ -101,20 +101,7 @@ pub fn run(silent: bool) -> Result<()> {
         return Ok(());
     };
 
-    // If the metadata is gone, remove the leftovers instead of reporting the
-    // unreadable file: that warning goes to the log only. Failing to spawn the
-    // finalize step is still surfaced, as a dialog raised by `main`.
-    let info = match InstallInfo::read(&data_dir) {
-        Ok(i) => i,
-        Err(e) => {
-            common::log::warn(format!(
-                "installer_info.json unreadable ({e:#}) - best-effort cleanup of leftovers"
-            ));
-            spawn_finalize(&data_dir, None, false)?;
-            return Ok(());
-        }
-    };
-
+    let info = InstallInfo::read(&data_dir)?;
     let app_dir = PathBuf::from(&info.install_dir);
 
     // Manifest may be missing (partial delete). Fall back to empty: file

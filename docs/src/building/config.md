@@ -89,7 +89,6 @@ one of `pub_key` / `pub_key_literal` is also required. An invalid
 | `launch_option` | string | `checked` | The "launch now" checkbox on the final page: `checked`, `unchecked`, or `hidden`. |
 | `upgrade_minimal_ui` | bool | `false` | Upgrades use the compact minimal UI; a first install still gets the wizard. |
 | `show_uninstall_complete` | bool | `false` | Show a confirmation message box at the end of an interactive uninstall. |
-| `min_installer_version` | string | `1.0.0` | Minimum installer stub version allowed to run this payload. |
 | `purge_unknown_files` | bool | `false` | On a full install over an existing copy, remove files not in this build. Ignored for patches. |
 | `force_reinstall` | bool | `false` | Dev: rewrite all files, remove orphans, skip the from-version check. |
 | `pak_workers` | integer | every CPU | Maximum payload compression threads, 1 or more. |

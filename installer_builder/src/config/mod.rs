@@ -60,7 +60,6 @@ pub struct PackArgs {
     pub banner: Option<PathBuf>,
     pub banner_dark: Option<PathBuf>,
     pub assoc: Vec<AssocEntry>,
-    pub min_installer_version: String,
     pub force_reinstall: bool,
     pub pak_workers: Option<NonZeroU32>,
     pub purge_unknown_files: bool,
@@ -145,10 +144,6 @@ impl PackArgs {
             } else {
                 cli.assoc.into_iter().map(AssocEntry::Short).collect()
             },
-            min_installer_version: cli
-                .min_installer_version
-                .or(file.min_installer_version)
-                .unwrap_or_else(|| "1.0.0".to_string()),
             // Boolean flags: either source can turn them on.
             force_reinstall: cli.force_reinstall || file.force_reinstall,
             pak_workers: cli.pak_workers.or(file.pak_workers),

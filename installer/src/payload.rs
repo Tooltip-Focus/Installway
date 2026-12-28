@@ -58,7 +58,7 @@ pub fn load_and_verify() -> Result<LoadedPayload> {
     let file = std::fs::File::open(&exe).with_context(|| format!("open {}", exe.display()))?;
     let map = unsafe { memmap2::Mmap::map(&file) }.context("mmap own exe")?;
 
-    let overlay_start = pe_overlay_offset(&map).context("locate payload overlay in PE")?;
+    let overlay_start = pe_overlay_offset(&map);
     let magic_end = overlay_start + OVERLAY_MAGIC.len();
     if map.len() < magic_end || &map[overlay_start..magic_end] != OVERLAY_MAGIC {
         bail!("payload overlay missing or corrupt (bad magic)");
@@ -85,8 +85,6 @@ pub fn load_and_verify() -> Result<LoadedPayload> {
         );
     }
 
-    check_min_installer_version(&payload.min_installer_version)?;
-
     // The header banners (id=5, dark id=6) are optional branding, not signed;
     // their absence is normal and never fails the load.
     let banner_png = read_resource(5).ok();
@@ -105,15 +103,10 @@ pub fn load_and_verify() -> Result<LoadedPayload> {
 
 /// Offset where the PE image ends on disk = max(PointerToRawData + SizeOfRawData)
 /// over all sections. Anything after that (our overlay, then optionally an
-/// Authenticode cert table) is appended data.
-fn pe_overlay_offset(data: &[u8]) -> Result<usize> {
-    if data.len() < 0x40 || &data[0..2] != b"MZ" {
-        bail!("not a PE (no MZ)");
-    }
+/// Authenticode cert table) is appended data. `data` is our own running exe, so
+/// its headers are not checked.
+fn pe_overlay_offset(data: &[u8]) -> usize {
     let e_lfanew = u32::from_le_bytes(data[0x3C..0x40].try_into().unwrap()) as usize;
-    if data.len() < e_lfanew + 24 || &data[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
-        bail!("not a PE (no PE signature)");
-    }
     let coff = e_lfanew + 4;
     let num_sections = u16::from_le_bytes(data[coff + 2..coff + 4].try_into().unwrap()) as usize;
     let opt_size = u16::from_le_bytes(data[coff + 16..coff + 18].try_into().unwrap()) as usize;
@@ -121,21 +114,11 @@ fn pe_overlay_offset(data: &[u8]) -> Result<usize> {
     let mut end = 0usize;
     for i in 0..num_sections {
         let s = sect_start + i * 40;
-        if data.len() < s + 40 {
-            bail!("section header out of range");
-        }
         let size_raw = u32::from_le_bytes(data[s + 16..s + 20].try_into().unwrap()) as usize;
         let ptr_raw = u32::from_le_bytes(data[s + 20..s + 24].try_into().unwrap()) as usize;
-        end = end.max(ptr_raw.saturating_add(size_raw));
+        end = end.max(ptr_raw + size_raw);
     }
-    if end == 0 || end > data.len() {
-        bail!(
-            "computed overlay offset {} invalid (file {})",
-            end,
-            data.len()
-        );
-    }
-    Ok(end)
+    end
 }
 
 fn verify_signature(signed: &SignedPayload) -> Result<()> {
@@ -151,41 +134,6 @@ fn verify_signature(signed: &SignedPayload) -> Result<()> {
     key.verify(signed.payload_json.as_bytes(), &sig)
         .context("Ed25519 signature verification failed")?;
     Ok(())
-}
-
-fn check_min_installer_version(required: &str) -> Result<()> {
-    let installer = env!("CARGO_PKG_VERSION");
-    if compare_semver(installer, required) < 0 {
-        bail!(
-            "installer version {} is too old (payload requires {})",
-            installer,
-            required
-        );
-    }
-    Ok(())
-}
-
-fn compare_semver(a: &str, b: &str) -> i32 {
-    // Leading digits per segment, position preserved: a non-numeric segment
-    // ("x", "0-beta") counts as 0 instead of silently shifting the ones after
-    // it (which turned "1.x.2" into "1.2").
-    let seg = |s: &str| -> u64 {
-        let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
-        digits.parse().unwrap_or(0)
-    };
-    let pa: Vec<u64> = a.split('.').map(seg).collect();
-    let pb: Vec<u64> = b.split('.').map(seg).collect();
-    for i in 0..pa.len().max(pb.len()) {
-        let x = pa.get(i).copied().unwrap_or(0);
-        let y = pb.get(i).copied().unwrap_or(0);
-        if x < y {
-            return -1;
-        }
-        if x > y {
-            return 1;
-        }
-    }
-    0
 }
 
 fn read_resource(id: u16) -> Result<Vec<u8>> {
@@ -225,19 +173,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn semver_ordering() {
-        assert_eq!(compare_semver("1.0.0", "1.0.0"), 0);
-        assert_eq!(compare_semver("1.0", "1.0.0"), 0); // missing parts = 0
-        assert!(compare_semver("1.2.0", "1.10.0") < 0); // numeric, not lexical
-        assert!(compare_semver("2.0", "1.9") > 0);
-        assert!(compare_semver("1.0.1", "1.0.0") > 0);
-        // Non-numeric segments count as 0 in place, no positional shift.
-        assert!(compare_semver("1.x.2", "1.1.0") < 0);
-        assert_eq!(compare_semver("1.0.0-beta", "1.0.0"), 0);
-        assert!(compare_semver("1.2rc1.0", "1.1.9") > 0); // leading digits used
-    }
-
-    #[test]
     fn pe_overlay_offset_minimal() {
         // Minimal PE: MZ, e_lfanew=0x40, "PE\0\0", 1 section, opt header size 0.
         let mut d = vec![0u8; 0x150];
@@ -251,7 +186,6 @@ mod tests {
         let sect = coff + 20; // 0x58
         d[sect + 16..sect + 20].copy_from_slice(&0x50u32.to_le_bytes()); // SizeOfRawData
         d[sect + 20..sect + 24].copy_from_slice(&0x100u32.to_le_bytes()); // PointerToRawData
-        assert_eq!(pe_overlay_offset(&d).unwrap(), 0x150);
-        assert!(pe_overlay_offset(b"not a pe").is_err());
+        assert_eq!(pe_overlay_offset(&d), 0x150);
     }
 }

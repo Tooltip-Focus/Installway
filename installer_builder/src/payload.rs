@@ -5,7 +5,7 @@
 //! HDiffPatch deltas in patch mode, and pack everything into the in-memory
 //! PakLib payload archive alongside its [`Manifest`].
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use common::model::file_entry::FileEntry;
 use common::model::manifest::Manifest;
 use common::model::patch_info::PatchInfo;
@@ -32,25 +32,6 @@ fn patch_entry_name(rel: &str) -> String {
     format!("{PATCHES_PREFIX}{safe}.patch")
 }
 
-/// Reject two paths differing only by case: on case-insensitive NTFS they'd map
-/// to the same file and clobber. (Matters for cross-OS builds.)
-fn check_case_collisions(files: &[String]) -> Result<()> {
-    let mut seen: HashMap<String, String> = HashMap::new();
-    for f in files {
-        let lower = f.to_lowercase();
-        if let Some(prev) = seen.get(&lower) {
-            bail!(
-                "case-only filename collision: '{}' and '{}' resolve to the same \
-                 file on Windows. Rename one before packing.",
-                prev,
-                f
-            );
-        }
-        seen.insert(lower, f.clone());
-    }
-    Ok(())
-}
-
 /// Build a full payload: every file under `input`, hashed and archived.
 pub(crate) fn build_full(
     input: &Path,
@@ -61,7 +42,6 @@ pub(crate) fn build_full(
 ) -> Result<(Vec<u8>, Manifest)> {
     println!("Scanning {}", input.display());
     let files = collect_files(input)?;
-    check_case_collisions(&files)?;
     println!("Found {} files", files.len());
 
     let entries: HashMap<String, FileEntry> = files
@@ -126,7 +106,6 @@ pub(crate) fn build_patch(
 
     println!("Scanning new {}", new_input.display());
     let new_files = collect_files(new_input)?;
-    check_case_collisions(&new_files)?;
     println!("Scanning old {}", old_input.display());
     let old_files = collect_files(old_input)?;
 
@@ -346,15 +325,6 @@ fn write_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn case_collision_detection() {
-        assert!(check_case_collisions(&["A.txt".to_string(), "b.txt".to_string()]).is_ok());
-        assert!(
-            check_case_collisions(&["dir/A.txt".to_string(), "dir/a.txt".to_string()]).is_err()
-        );
-        assert!(check_case_collisions(&["Foo".to_string(), "foo".to_string()]).is_err());
-    }
 
     #[test]
     fn compression_for_stores_patches_and_media() {

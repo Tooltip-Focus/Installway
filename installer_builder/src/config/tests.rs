@@ -38,7 +38,7 @@ fn write_cfg(body: &str) -> (tempfile::TempDir, PathBuf) {
     (dir, p)
 }
 
-/// TOML fills everything; resolve succeeds with file values + default min version.
+/// TOML fills everything; resolve succeeds with file values.
 #[test]
 fn resolves_from_file() {
     let (_dir, cfg) = write_cfg(SAMPLE);
@@ -48,7 +48,6 @@ fn resolves_from_file() {
     assert_eq!(r.publisher, "Acme");
     assert_eq!(r.hintway_tenant_id.as_deref(), Some("tenant-123"));
     assert_eq!(r.assoc, vec![AssocEntry::Short(".myx:Doc".to_string())]);
-    assert_eq!(r.min_installer_version, "1.0.0"); // default, absent in file
     assert!(r.force_reinstall); // from file
     assert_eq!(r.pak_workers, NonZeroU32::new(4));
 }

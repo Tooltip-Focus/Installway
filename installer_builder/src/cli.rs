@@ -102,10 +102,6 @@ pub struct PackCli {
     #[arg(long = "assoc", value_name = ".ext:Description")]
     pub assoc: Vec<String>,
 
-    /// Minimum installer binary version allowed to install this payload.
-    #[arg(long)]
-    pub min_installer_version: Option<String>,
-
     /// Dev: reinstall from scratch (skip from-version check, rewrite all files,
     /// remove orphans).
     #[arg(long)]

@@ -250,7 +250,6 @@ pub(crate) fn sample_payload(view: &str) -> InstallerPayload {
         hintway_tenant_id: None,
         from_version: is_patch.then(|| "1.1.0".to_string()),
         to_version: "1.2.0".to_string(),
-        min_installer_version: "1.0.0".to_string(),
         payload_blake3: String::new(),
         manifest: Manifest {
             version: "1.2.0".to_string(),

@@ -67,11 +67,6 @@ strings and tables, use one inline array:
 `assoc = [".old:Old", { ext = ".new", description = "New", icon_index = 1 }]`.
 A CLI `--assoc` list still replaces the config list and has no icon options.
 
-When the icon lives inside the package (the default, `%EXE%`,
-`%INSTALL_DIR%\...` or a relative path), the builder checks it and prints a
-warning if the file is missing, or the index or id does not exist in it. Icons
-outside the package, like `%SystemRoot%\System32\shell32.dll`, are not checked.
-
 ## Keys written
 
 Per association, with ProgID `<product-id>.<ext>`:

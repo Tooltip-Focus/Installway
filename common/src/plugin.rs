@@ -491,7 +491,7 @@ pub fn host_main(
 /// (the parent then reads an empty descriptor and skips the plugin's pages).
 fn open_pages_client(name: &str) -> Option<HANDLE> {
     let wname = wide(name);
-    let h = unsafe {
+    unsafe {
         CreateFileW(
             PCWSTR(wname.as_ptr()),
             GENERIC_WRITE,
@@ -501,18 +501,15 @@ fn open_pages_client(name: &str) -> Option<HANDLE> {
             FILE_FLAGS_AND_ATTRIBUTES(0),
             None,
         )
-    };
-    match h {
-        Ok(h) if !h.is_invalid() => Some(h),
-        _ => None,
     }
+    .ok()
 }
 
 unsafe fn call(dll: &Path, func: &str, ctx: &PluginContext) -> i32 {
     let wdll = wide(&dll.as_os_str().to_string_lossy());
     let hmod = match unsafe { LoadLibraryW(PCWSTR(wdll.as_ptr())) } {
-        Ok(h) if !h.is_invalid() => h,
-        _ => {
+        Ok(h) => h,
+        Err(_) => {
             write_log("ERROR", "LoadLibrary failed");
             return 110;
         }

@@ -126,16 +126,12 @@ fn remove_data_dir(data_dir: &Path) {
 
 fn wait_for_pid(pid: u32, timeout: Duration) {
     unsafe {
-        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            Ok(h) if !h.is_invalid() => {
-                let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
-                let r = WaitForSingleObject(h, ms);
-                let _ = CloseHandle(h);
-                if r == WAIT_OBJECT_0 {
-                    return;
-                }
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let r = WaitForSingleObject(h, timeout.as_millis() as u32);
+            let _ = CloseHandle(h);
+            if r == WAIT_OBJECT_0 {
+                return;
             }
-            _ => {}
         }
     }
     // Fallback: short sleep so locks at least likely released.

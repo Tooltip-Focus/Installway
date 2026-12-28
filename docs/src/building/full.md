@@ -52,8 +52,7 @@ and file associations and `%EXE%` tokens cannot resolve.
 ## What pack does, in order
 
 1. Loads the signing key and validates arguments. It rejects an empty
-   `--publisher`, an invalid `--product-id`, and case-only filename collisions
-   that would clash on NTFS.
+   `--publisher` and an invalid `--product-id`.
 2. Scans `--input`, hashes every file with BLAKE3, and compresses the set into
    the [PakLib](../reference/payload.md#payload-archive-layout) payload archive.
    Already-compressed media formats are stored verbatim; everything else is

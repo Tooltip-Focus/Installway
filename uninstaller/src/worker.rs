@@ -40,18 +40,7 @@ fn uninstall(pipe: &mut File) -> Result<()> {
     // all - every `common::log` call before this point is a silent no-op.
     crate::stages::uninstall::init_temp_log(&data_dir);
 
-    // If the metadata is gone, remove the leftovers anyway - same best-effort
-    // fallback as the unelevated path, so a broken `installer_info.json` does
-    // not leave the data dir behind just because the run was elevated.
-    let info = match common::model::install_info::InstallInfo::read(&data_dir) {
-        Ok(i) => i,
-        Err(e) => {
-            common::log::warn(format!(
-                "installer_info.json unreadable ({e:#}) - best-effort cleanup of leftovers"
-            ));
-            return crate::stages::uninstall::spawn_finalize(&data_dir, None, false);
-        }
-    };
+    let info = common::model::install_info::InstallInfo::read(&data_dir)?;
 
     // Manifest may be missing (partial delete); fall back to an empty one.
     let manifest = Manifest::read(&data_dir)

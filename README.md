@@ -73,8 +73,7 @@ Jump to:
    swappable resource.
 2. **BLAKE3 of the payload archive**, re-verified before a single byte is extracted.
 3. **BLAKE3 per file**, checked after each write (full) or patch apply.
-4. **Anti-rollback** via `min_installer_version`.
-5. **Patch from-version pinning**: a patch refuses to run unless the target's
+4. **Patch from-version pinning**: a patch refuses to run unless the target's
    `version.json` matches.
 
 Authenticode is **not** handled in code. Sign the final `.exe` with `signtool`

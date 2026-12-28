@@ -41,8 +41,7 @@ impl NamedLock {
         let name = crate::utils::wide(&lock_name(scope, kind, dir));
         unsafe {
             let handle = match CreateMutexW(None, false, PCWSTR(name.as_ptr())) {
-                Ok(h) if !h.is_invalid() => h,
-                Ok(_) => return None,
+                Ok(h) => h,
                 Err(e) => {
                     crate::log::warn(format!("lock {kind} unavailable: {e}"));
                     return None;
@@ -65,7 +64,6 @@ impl NamedLock {
         unsafe {
             CreateMutexW(None, false, PCWSTR(name.as_ptr()))
                 .ok()
-                .filter(|h| !h.is_invalid())
                 .map(Self)
         }
     }

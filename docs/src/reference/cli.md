@@ -74,7 +74,6 @@ wins. Required fields are checked after merging. See
 | `--launch-option <checked\|unchecked\|hidden>` | `checked` | State of the final-page "launch now" checkbox. |
 | `--upgrade-minimal-ui` | Off | Upgrades use the compact minimal UI; a first install still gets the wizard. |
 | `--show-uninstall-complete` | Off | Show a confirmation message box at the end of an interactive uninstall. |
-| `--min-installer-version <VER>` | `1.0.0` | Minimum installer stub version allowed to run this payload. |
 | `--purge-unknown-files` | Off | Full installs: remove unknown or leftover files on an upgrade or reinstall. Known files are still hash-skipped. Ignored for patches. |
 | `--force-reinstall` | Off | Dev: rewrite all files, remove orphans, skip the from-version check. |
 | `--pak-workers <N>` | Every CPU | Maximum payload compression threads. |
