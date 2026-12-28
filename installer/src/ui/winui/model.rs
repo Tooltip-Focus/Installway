@@ -4,14 +4,11 @@
 //! Render model and cross-thread mailboxes for the WinUI wizard.
 //!
 //! The render function is a pure function of [`Model`], so everything it draws
-//! is `Clone + PartialEq` data. Build-time configuration lives in the
-//! thread-locals below instead, and values that are neither `PartialEq` nor
+//! is `Clone + PartialEq` data. What never changes lives in `ui::Config`
+//! instead, and values that are neither `PartialEq` nor
 //! `Send` (the [`Wizard`](super::wizard_state::Wizard), a `PluginPage`, the
 //! collected inputs) stay in [`WIZARD`] or the mailboxes at the bottom.
 
-use common::model::install_dir_restriction::InstallDirRestriction;
-use common::model::installer_payload::InstallerPayload;
-use common::model::launch_option::LaunchOption;
 use common::model::plugin_page::PluginInputs;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -107,62 +104,12 @@ impl Model {
 }
 
 thread_local! {
-    pub(super) static PAYLOAD: RefCell<Option<InstallerPayload>> = const { RefCell::new(None) };
-    /// Staged banner PNG as a `file:///` URI; `None` keeps the plain header.
-    pub(super) static BANNER_URI: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// Staged dark-theme banner, shown instead of [`BANNER_URI`] when the app
-    /// runs dark; `None` keeps the one banner for both themes.
-    pub(super) static BANNER_DARK_URI: RefCell<Option<String>> = const { RefCell::new(None) };
-    pub(super) static LAUNCH_FLAG: RefCell<bool> = const { RefCell::new(false) };
-    pub(super) static SKIP_LICENSE: RefCell<bool> = const { RefCell::new(false) };
-    pub(super) static SKIP_PATH: RefCell<bool> = const { RefCell::new(false) };
-    pub(super) static RESTRICTION: RefCell<InstallDirRestriction> =
-        const { RefCell::new(InstallDirRestriction::Enforce) };
-    pub(super) static DEFAULT_PATH: RefCell<String> = const { RefCell::new(String::new()) };
     pub(super) static WIZARD: RefCell<Option<super::wizard_state::Wizard>> =
         const { RefCell::new(None) };
-    static T: RefCell<common::i18n::Translator> = RefCell::new(common::i18n::Translator::default());
-}
-
-pub(super) fn tr() -> common::i18n::Translator {
-    T.with(|t| *t.borrow())
-}
-
-pub(super) fn set_translator(t: common::i18n::Translator) {
-    T.with(|slot| *slot.borrow_mut() = t);
-}
-
-pub(super) fn skip_license() -> bool {
-    SKIP_LICENSE.with(|s| *s.borrow())
-}
-
-pub(super) fn skip_path() -> bool {
-    SKIP_PATH.with(|s| *s.borrow())
-}
-
-pub(super) fn restriction() -> InstallDirRestriction {
-    RESTRICTION.with(|r| *r.borrow())
-}
-
-pub(super) fn default_path() -> String {
-    DEFAULT_PATH.with(|d| d.borrow().clone())
-}
-
-pub(super) fn launch_option() -> LaunchOption {
-    PAYLOAD.with(|p| {
-        p.borrow()
-            .as_ref()
-            .map(|p| p.launch_option)
-            .unwrap_or_default()
-    })
 }
 
 pub(super) fn has_plugin_pages() -> bool {
     WIZARD.with(|w| w.borrow().is_some())
-}
-
-pub(super) fn with_payload<T: Default>(f: impl FnOnce(&InstallerPayload) -> T) -> T {
-    PAYLOAD.with(|p| p.borrow().as_ref().map(f).unwrap_or_default())
 }
 
 // Hand-off slots for values that cannot ride a `Signal`. A background thread

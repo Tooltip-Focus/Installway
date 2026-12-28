@@ -5,12 +5,14 @@ use anyhow::{Context, Result, bail};
 use common::model::installer_payload::InstallerPayload;
 use common::model::signed_payload::SignedPayload;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use std::sync::Arc;
 
 include!(concat!(env!("OUT_DIR"), "/pub_key.rs"));
 
 /// Must match `installer_builder::embed::OVERLAY_MAGIC`.
 const OVERLAY_MAGIC: &[u8; 8] = b"RIIPLD01";
 
+#[derive(Clone)]
 pub struct LoadedPayload {
     pub payload: InstallerPayload,
     pub uninstaller_bytes: Vec<u8>,
@@ -23,7 +25,7 @@ pub struct LoadedPayload {
     pub banner_dark_png: Option<Vec<u8>>,
     /// The whole exe, memory-mapped; the payload archive is a slice into it, so
     /// multi-GB payloads stay demand-paged instead of copied into RAM.
-    map: memmap2::Mmap,
+    map: Arc<memmap2::Mmap>,
     archive_off: usize,
     archive_len: usize,
 }
@@ -32,6 +34,27 @@ impl LoadedPayload {
     /// Borrowed view of the payload archive (mmap-backed, no heap copy).
     pub fn archive(&self) -> &[u8] {
         &self.map[self.archive_off..self.archive_off + self.archive_len]
+    }
+
+    /// Dev-only: `payload` with no archive, for `--preview`. The banners come
+    /// from PNGs on disk, to iterate on them without packing a full installer.
+    #[cfg(debug_assertions)]
+    pub fn preview(payload: InstallerPayload) -> Result<Self> {
+        let banner = |var| {
+            let path = std::path::PathBuf::from(std::env::var_os(var)?);
+            std::fs::read(&path)
+                .inspect_err(|e| eprintln!("preview banner {}: {e}", path.display()))
+                .ok()
+        };
+        Ok(Self {
+            payload,
+            uninstaller_bytes: Vec::new(),
+            banner_png: banner("INSTALLWAY_PREVIEW_BANNER"),
+            banner_dark_png: banner("INSTALLWAY_PREVIEW_BANNER_DARK"),
+            map: Arc::new(memmap2::MmapMut::map_anon(1)?.make_read_only()?),
+            archive_off: 0,
+            archive_len: 0,
+        })
     }
 }
 
@@ -95,7 +118,7 @@ pub fn load_and_verify() -> Result<LoadedPayload> {
         uninstaller_bytes,
         banner_png,
         banner_dark_png,
-        map,
+        map: Arc::new(map),
         archive_off,
         archive_len,
     })

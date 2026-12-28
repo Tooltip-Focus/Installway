@@ -13,7 +13,7 @@
 //! ```
 
 use crate::model::file_assoc::FileAssoc;
-use crate::registry::{close, create_registry_key, delete_tree, read_default, set_default};
+use crate::registry::{close, create_registry_key, delete_tree, read_default, set_sz};
 use std::collections::HashSet;
 
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
@@ -64,26 +64,26 @@ pub fn register(product_id: &str, exe_path: &str, assocs: &[FileAssoc], machine:
         let progid = progid_for(product_id, &ext);
 
         // ProgID class
-        if let Some(h) = create_registry_key(root, &format!(r"Software\Classes\{}", progid)) {
-            set_default(h, &a.description);
+        if let Ok(h) = create_registry_key(root, &format!(r"Software\Classes\{}", progid)) {
+            set_sz(h, "", &a.description);
             close(h);
         }
-        if let Some(h) =
+        if let Ok(h) =
             create_registry_key(root, &format!(r"Software\Classes\{}\DefaultIcon", progid))
         {
-            set_default(h, &format!("\"{}\",{}", a.icon, a.icon_index));
+            set_sz(h, "", &format!("\"{}\",{}", a.icon, a.icon_index));
             close(h);
         }
-        if let Some(h) = create_registry_key(
+        if let Ok(h) = create_registry_key(
             root,
             &format!(r"Software\Classes\{}\shell\open\command", progid),
         ) {
-            set_default(h, &format!("\"{}\" \"%1\"", exe_path));
+            set_sz(h, "", &format!("\"{}\" \"%1\"", exe_path));
             close(h);
         }
         // Extension -> ProgID
-        if let Some(h) = create_registry_key(root, &format!(r"Software\Classes\{}", ext)) {
-            set_default(h, &progid);
+        if let Ok(h) = create_registry_key(root, &format!(r"Software\Classes\{}", ext)) {
+            set_sz(h, "", &progid);
             close(h);
         }
 

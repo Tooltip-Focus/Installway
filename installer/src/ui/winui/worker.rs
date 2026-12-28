@@ -6,12 +6,11 @@
 //! `WM_APP_*`, each thread here publishes a [`Signal`] into the component's
 //! shared feed; its asynchronous poll applies it on the UI thread.
 
-use super::model::{
-    AsyncValue, CANCEL, PERM_ERROR, PermError, Progress, QUERIED_STEP, Signal, tr, with_payload,
-};
+use super::model::{AsyncValue, CANCEL, PERM_ERROR, PermError, Progress, QUERIED_STEP, Signal};
 use crate::extract::InstallCtx;
 use crate::install as install_mod;
 use crate::ui::wizard_engine::{StepArgs, run_plugin_then_step, run_step_query};
+use crate::ui::{config, payload, tr};
 use common::plugin::InputsByPlugin;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,18 +33,9 @@ pub(super) fn start_install(feed: Feed, path: PathBuf, plugin_inputs: InputsByPl
     if let Ok(mut slot) = CANCEL.lock() {
         *slot = Some(cancel.clone());
     }
-    let translator = tr();
 
     thread::spawn(move || {
-        let mut loaded = match crate::payload::load_and_verify() {
-            Ok(l) => l,
-            Err(e) => {
-                #[cfg(feature = "hintway")]
-                crate::analytics::error(crate::analytics::classify_error(&e));
-                feed.signal.call(Signal::Error(format!("{e}")));
-                return;
-            }
-        };
+        let mut loaded = config().loaded.clone();
         // Machine-wide iff the target is shared (e.g. Program Files); catches an
         // already-admin run that never trips the PermissionDenied path.
         let requires_admin = common::paths::is_machine_location(&path);
@@ -70,7 +60,7 @@ pub(super) fn start_install(feed: Feed, path: PathBuf, plugin_inputs: InputsByPl
             plugin_inputs,
             requires_admin,
             hwnd_parent: super::active_hwnd(),
-            translator,
+            translator: tr(),
         };
         let Err(e) = install_mod::run(&ctx, &loaded.uninstaller_bytes) else {
             feed.signal.call(Signal::Done);
@@ -175,6 +165,5 @@ fn park_and_signal(feed: &Feed, outcome: crate::ui::wizard_engine::StepOutcome) 
 }
 
 pub(super) fn launch_product(path: &std::path::Path) {
-    let exe = with_payload(|p| p.manifest.exe.clone());
-    let _ = crate::install::launch_product(path, exe.as_deref());
+    let _ = crate::install::launch_product(path, payload().manifest.exe.as_deref());
 }

@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Gaëtan Dezeiraud, Louis Pinaud
 
-//! `pack` configuration: merges the CLI ([`crate::cli::PackCli`]) over an
-//! optional `pack.toml` ([`file::PackFile`]) and validates the result into
-//! [`PackArgs`]. CLI > TOML > default.
+//! `pack` configuration: merges the CLI over an optional `pack.toml` (both read
+//! as [`PackOptions`]) and validates the result into [`PackArgs`].
+//! CLI > TOML > default.
 
 mod assoc;
-mod choice;
 mod features;
-mod file;
+pub(crate) mod file;
 mod ident;
 mod licenses;
 mod plugins;
@@ -22,7 +21,8 @@ pub(crate) use assoc::parse_assocs;
 pub use features::ResolvedFeature;
 pub use plugins::ResolvedPlugin;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use clap::ValueEnum;
 use common::model::feature_mode::FeatureMode;
 use common::model::install_dir_restriction::InstallDirRestriction;
 use common::model::launch_option::LaunchOption;
@@ -30,56 +30,34 @@ use common::model::registry_entry::RegistryEntry;
 use common::model::shortcut_entry::ShortcutEntry;
 use common::model::uninstall_dir_policy::UninstallDirPolicy;
 use std::collections::BTreeMap;
-use std::num::NonZeroU32;
+use std::mem::take;
 use std::path::PathBuf;
 
-use crate::cli::PackCli;
+use crate::cli::PackOptions;
 use assoc::build_assoc_entries;
-use choice::parse_choice;
 use features::{build_features, build_shortcuts};
-use file::PackFile;
 use licenses::build_licenses;
 use plugins::build_plugins;
 use registry::build_registry;
 
 /// Fully resolved `pack` options consumed by `pack::run`. CLI > TOML > default.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PackArgs {
+    /// The merged options that need no validation. The ones below are taken
+    /// out of it, so read them here.
+    pub opts: PackOptions,
     pub product: String,
     pub product_id: String,
     pub publisher: String,
-    pub hintway_tenant_id: Option<String>,
     pub to_version: String,
     pub input: PathBuf,
-    pub from_dir: Option<PathBuf>,
-    pub from_version: Option<String>,
-    pub exe: Option<String>,
-    pub license: Option<PathBuf>,
+    pub out: PathBuf,
     /// License translations by validated 2-letter language code.
     pub licenses: BTreeMap<String, PathBuf>,
-    pub banner: Option<PathBuf>,
-    pub banner_dark: Option<PathBuf>,
     pub assoc: Vec<AssocEntry>,
-    pub force_reinstall: bool,
-    pub pak_workers: Option<NonZeroU32>,
-    pub purge_unknown_files: bool,
-    pub skip_license: bool,
-    pub skip_path: bool,
-    pub allow_force_path_window_state: bool,
     pub install_dir_restriction: InstallDirRestriction,
     pub uninstall_dir_policy: UninstallDirPolicy,
-    pub upgrade_minimal_ui: bool,
-    pub show_uninstall_complete: bool,
     pub launch_option: LaunchOption,
-    pub default_install_dir: Option<String>,
-    pub priv_key: Option<PathBuf>,
-    pub priv_key_literal: Option<String>,
-    pub pub_key: Option<PathBuf>,
-    pub pub_key_literal: Option<String>,
-    pub installer_stub: Option<PathBuf>,
-    pub uninstaller: Option<PathBuf>,
-    pub out: PathBuf,
-    pub reuse_stub: bool,
     pub registry: Vec<RegistryEntry>,
     pub plugins: Vec<ResolvedPlugin>,
     pub shortcuts: Vec<ShortcutEntry>,
@@ -89,92 +67,103 @@ pub struct PackArgs {
 
 impl PackArgs {
     /// Merge the CLI over an optional TOML config and validate required fields.
-    pub fn resolve(cli: PackCli) -> Result<PackArgs> {
-        let file = PackFile::load(cli.config.as_deref())?;
+    pub fn resolve(cli: PackOptions) -> Result<PackArgs> {
+        let file = PackOptions::load(cli.config.as_deref())?;
+        let mut opts = merge(cli, file);
 
-        let priv_key = cli.priv_key.or(file.priv_key);
-        let priv_key_literal = cli.priv_key_literal.or(file.priv_key_literal);
-        if priv_key.is_none() && priv_key_literal.is_none() {
+        if opts.priv_key.is_none() && opts.priv_key_literal.is_none() {
             bail!("missing private key: pass --priv-key <path> or --priv-key-literal <hex>");
         }
 
-        let product_id = required("product-id", cli.product_id, file.product_id)?;
+        let product_id = required("product-id", opts.product_id.take())?;
         validate_product_id(&product_id)?;
-        let publisher = required("publisher", cli.publisher, file.publisher)?;
+        let publisher = required("publisher", opts.publisher.take())?;
         if publisher.trim().is_empty() {
             bail!("--publisher must not be empty");
         }
-        let hintway_tenant_id = file
-            .hintway_tenant_id
-            .map(|tenant_id| tenant_id.trim().to_string());
-        if hintway_tenant_id.as_deref() == Some("") {
-            bail!("'hintway_tenant_id' must not be empty");
+        if let Some(id) = &mut opts.hintway_tenant_id {
+            *id = id.trim().to_string();
+            ensure!(!id.is_empty(), "'hintway_tenant_id' must not be empty");
         }
 
         // Features: shortcuts may reference them by id (validated below).
-        let features = build_features(file.features)?;
+        let features = build_features(take(&mut opts.features))?;
 
         Ok(PackArgs {
-            product: required("product", cli.product, file.product)?,
+            product: required("product", opts.product.take())?,
             product_id,
             publisher,
-            hintway_tenant_id,
-            to_version: required("to-version", cli.to_version, file.to_version)?,
-            input: required("input", cli.input, file.input)?,
-            exe: cli.exe.or(file.exe),
-            priv_key,
-            priv_key_literal,
-            out: required("out", cli.out, file.out)?,
-
-            from_dir: cli.from_dir.or(file.from_dir),
-            from_version: cli.from_version.or(file.from_version),
-            license: cli.license.or(file.license),
-            licenses: build_licenses(file.licenses, cli.license_lang)?,
-            banner: cli.banner.or(file.banner),
-            banner_dark: cli.banner_dark.or(file.banner_dark),
-            default_install_dir: cli.default_install_dir.or(file.default_install_dir),
-            pub_key: cli.pub_key.or(file.pub_key),
-            pub_key_literal: cli.pub_key_literal.or(file.pub_key_literal),
-            installer_stub: cli.installer_stub.or(file.installer_stub),
-            uninstaller: cli.uninstaller.or(file.uninstaller),
-
-            // CLI list replaces the file list when present.
-            assoc: if cli.assoc.is_empty() {
-                build_assoc_entries(file.assoc)?
-            } else {
-                cli.assoc.into_iter().map(AssocEntry::Short).collect()
-            },
-            // Boolean flags: either source can turn them on.
-            force_reinstall: cli.force_reinstall || file.force_reinstall,
-            pak_workers: cli.pak_workers.or(file.pak_workers),
-            purge_unknown_files: cli.purge_unknown_files || file.purge_unknown_files,
-            skip_license: cli.skip_license || file.skip_license,
-            skip_path: cli.skip_path || file.skip_path,
-            allow_force_path_window_state: cli.allow_force_path_window_state
-                || file.allow_force_path_window_state,
+            to_version: required("to-version", opts.to_version.take())?,
+            input: required("input", opts.input.take())?,
+            out: required("out", opts.out.take())?,
+            licenses: build_licenses(take(&mut opts.licenses), take(&mut opts.license_lang))?,
+            assoc: build_assoc_entries(take(&mut opts.assoc))?,
             install_dir_restriction: parse_choice(
-                cli.install_dir_restriction.or(file.install_dir_restriction),
+                "install-dir-restriction",
+                opts.install_dir_restriction.take(),
             )?,
             uninstall_dir_policy: parse_choice(
-                cli.uninstall_dir_policy.or(file.uninstall_dir_policy),
+                "uninstall-dir-policy",
+                opts.uninstall_dir_policy.take(),
             )?,
-            upgrade_minimal_ui: cli.upgrade_minimal_ui || file.upgrade_minimal_ui,
-            show_uninstall_complete: cli.show_uninstall_complete || file.show_uninstall_complete,
-            launch_option: parse_choice(cli.launch_option.or(file.launch_option))?,
-            reuse_stub: cli.reuse_stub || file.reuse_stub,
-            registry: build_registry(file.registry)?,
-            plugins: build_plugins(file.plugins)?,
-            shortcuts: build_shortcuts(file.shortcuts, &features)?,
+            launch_option: parse_choice("launch-option", opts.launch_option.take())?,
+            registry: build_registry(take(&mut opts.registry))?,
+            plugins: build_plugins(take(&mut opts.plugins))?,
+            shortcuts: build_shortcuts(take(&mut opts.shortcuts), &features)?,
             features,
-            feature_mode: parse_choice(file.feature_mode)?,
+            feature_mode: parse_choice("feature-mode", opts.feature_mode.take())?,
+            opts,
         })
     }
 }
 
-/// `cli` if set, else `file`; an error naming `--{name}` if neither is.
-fn required<T>(name: &str, cli: Option<T>, file: Option<T>) -> Result<T> {
-    cli.or(file)
-        .with_context(|| format!("missing '{name}' (pass --{name} or set it in --config)"))
+/// The CLI over the file. Every option is listed under its rule: a new one that
+/// is not does not compile.
+fn merge(cli: PackOptions, file: PackOptions) -> PackOptions {
+    macro_rules! merge {
+        (cli_wins: $($o:ident)*; either_on: $($b:ident)*; cli_only: $($c:ident)*; file_only: $($f:ident)*;) => {
+            PackOptions {
+                $($o: cli.$o.or(file.$o),)*
+                $($b: cli.$b || file.$b,)*
+                $($c: cli.$c,)*
+                $($f: file.$f,)*
+                // The CLI list replaces the file's when given.
+                assoc: if cli.assoc.is_empty() { file.assoc } else { cli.assoc },
+            }
+        };
+    }
+    merge! {
+        cli_wins: product product_id publisher to_version input from_dir from_version exe license
+            banner banner_dark pak_workers install_dir_restriction uninstall_dir_policy
+            launch_option default_install_dir priv_key priv_key_literal pub_key pub_key_literal
+            installer_stub uninstaller out;
+        either_on: force_reinstall purge_unknown_files skip_license skip_path
+            allow_force_path_window_state upgrade_minimal_ui show_uninstall_complete reuse_stub;
+        cli_only: config license_lang;
+        file_only: hintway_tenant_id licenses registry plugins shortcuts features feature_mode;
+    }
+}
+
+/// The value, or an error naming `--{name}`.
+fn required<T>(name: &str, value: Option<T>) -> Result<T> {
+    value.with_context(|| format!("missing '{name}' (pass --{name} or set it in --config)"))
+}
+
+/// Parse the setting `name`, one of a fixed set of words: case-insensitive, `_`
+/// and `-` interchangeable. Absent → the type's default, the same value the
+/// payload falls back to when the field is missing.
+fn parse_choice<T: ValueEnum + Default>(name: &str, word: Option<String>) -> Result<T> {
+    let Some(word) = word else {
+        return Ok(T::default());
+    };
+    let word = word.trim().to_ascii_lowercase().replace('_', "-");
+    T::from_str(&word, false).map_err(|_| {
+        let words: Vec<_> = T::value_variants()
+            .iter()
+            .filter_map(|v| Some(v.to_possible_value()?.get_name().to_string()))
+            .collect();
+        anyhow!("unknown {name} '{word}' ({})", words.join(" | "))
+    })
 }
 
 /// Validate the registry-safe internal id: starts with an ASCII letter, then

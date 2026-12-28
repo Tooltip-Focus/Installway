@@ -169,7 +169,7 @@ fn run(cli: Cli) -> Result<IwExitCode> {
     // e.g. `installer --preview minimal`, `--preview license`.
     #[cfg(debug_assertions)]
     if let Some(view) = cli.preview.as_deref() {
-        return ui::preview(view, translator).map(|()| IwExitCode::Success);
+        return ui::preview(view).map(|()| IwExitCode::Success);
     }
 
     let mut loaded = payload::load_and_verify()?;
@@ -212,7 +212,7 @@ fn run(cli: Cli) -> Result<IwExitCode> {
             hintway_lang,
             ui::backend_name(),
         );
-        return ui::run_minimal(loaded, path, launch, translator).map(|()| IwExitCode::Success);
+        return ui::run_minimal(loaded, path, launch).map(|()| IwExitCode::Success);
     }
 
     if cli.silent {
@@ -290,8 +290,7 @@ fn run(cli: Cli) -> Result<IwExitCode> {
     // Opt-in: an upgrade over an existing install uses the compact UI when the
     // new payload asks for it. First install always uses the full wizard.
     if already_installed && loaded.payload.upgrade_minimal_ui {
-        return ui::run_minimal(loaded, default_path, launch, translator)
-            .map(|()| IwExitCode::Success);
+        return ui::run_minimal(loaded, default_path, launch).map(|()| IwExitCode::Success);
     }
 
     // Lifts only the build-time `skip_path`: an existing install still skips Choose.
@@ -321,14 +320,7 @@ fn run(cli: Cli) -> Result<IwExitCode> {
     let ui_plugins =
         extract::extract_ui_plugins(&loaded.payload, &default_path, &self_exe, loaded.archive());
 
-    ui::run_wizard(
-        loaded,
-        default_path,
-        launch,
-        already_installed,
-        translator,
-        ui_plugins,
-    )?;
+    ui::run_wizard(loaded, default_path, launch, already_installed, ui_plugins)?;
 
     // Privilege is determined inside the UI (path chosen by user + UAC).
     // Read it from the written installer_info.json so app_exit carries the real value.

@@ -220,7 +220,7 @@ fn header(config: &Config) -> View {
 
 fn content(phase: Phase, config: &Config, progress: &Progress, error: &str) -> View {
     let body = match phase {
-        Phase::Confirm => View::from(card(
+        Phase::Confirm => card(
             ScrollViewer::new()
                 .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                 .content(
@@ -231,7 +231,7 @@ fn content(phase: Phase, config: &Config, progress: &Progress, error: &str) -> V
                             .is_text_selection_enabled(true),
                     ),
                 ),
-        )),
+        ),
         Phase::Progress => progress_view(progress),
         Phase::Error => error_view(error),
     };
@@ -271,7 +271,7 @@ fn progress_view(progress: &Progress) -> View {
 }
 
 fn error_view(error: &str) -> View {
-    View::from(card(
+    card(
         Border::new().padding(16.0).content(
             StackPanel::new().spacing(10.0).children((
                 TextBlock::new()
@@ -283,7 +283,7 @@ fn error_view(error: &str) -> View {
                     .is_text_selection_enabled(true),
             )),
         ),
-    ))
+    )
 }
 
 fn buttons(phase: Phase, context: &ViewContext<Uninstaller>) -> View {

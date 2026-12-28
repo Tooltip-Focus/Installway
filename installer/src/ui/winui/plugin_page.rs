@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Gaëtan Dezeiraud, Louis Pinaud
 
-//! Renders a plugin-contributed [`PluginPage`] as WinUI elements.
+//! Renders a plugin-contributed [`PluginPage`] as WinUI controls.
 //!
 //! Every widget is a controlled control writing straight back into
 //! [`Model::answers`](super::model::Model::answers), so collecting a page is a
 //! map read rather than the HWND walk the Win32 backend needs. Keys are
 //! `"<page_id>.<widget_id>"`, matching Win32 and the `--silent` path.
 
-use super::model::{Model, tr};
+use super::model::Model;
 use super::wizard::SetState;
+use crate::ui::tr;
 use common::model::choice_style::ChoiceStyle;
 use common::model::plugin_page::{PluginInputs, PluginPage};
 use common::model::plugin_widget::PluginWidget;
 use windows_reactor::*;
-use winui_support::compat::{Element, text_block, vstack};
 
-const ROW_GAP: f64 = 10.0;
+pub(super) const ROW_GAP: f64 = 10.0;
 
 fn key(page_id: &str, widget_id: &str) -> String {
     format!("{page_id}.{widget_id}")
@@ -75,7 +75,7 @@ pub(super) fn first_missing_required(page: &PluginPage, answers: &PluginInputs) 
     None
 }
 
-pub(super) fn render(page: &PluginPage, model: &Model, set: &SetState<Model>) -> Vec<Element> {
+pub(super) fn render(page: &PluginPage, model: &Model, set: &SetState<Model>) -> Vec<View> {
     page.widgets
         .iter()
         .map(|w| widget(page, w, model, set))
@@ -96,9 +96,12 @@ fn answer_setter(
     }
 }
 
-fn widget(page: &PluginPage, w: &PluginWidget, model: &Model, set: &SetState<Model>) -> Element {
+fn widget(page: &PluginPage, w: &PluginWidget, model: &Model, set: &SetState<Model>) -> View {
     match w {
-        PluginWidget::Label { text, .. } => text_block(text.clone()).wrap().into(),
+        PluginWidget::Label { text, .. } => TextBlock::new()
+            .text(text.clone())
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
 
         PluginWidget::Text {
             id,
@@ -156,14 +159,12 @@ fn widget(page: &PluginPage, w: &PluginWidget, model: &Model, set: &SetState<Mod
             let k = key(&page.id, id);
             let checked = model.answers.get(&k).map(|v| v == "true").unwrap_or(false);
             let write = answer_setter(model, set, k);
-            Element::from(
-                CheckBox::new()
-                    .is_checked(checked)
-                    .on_is_checked_changed(move |v: bool| {
-                        write(if v { "true".into() } else { "false".into() })
-                    })
-                    .content(label.clone()),
-            )
+            CheckBox::new()
+                .is_checked(checked)
+                .on_is_checked_changed(move |v: bool| {
+                    write(if v { "true".into() } else { "false".into() })
+                })
+                .content(label.clone())
         }
 
         PluginWidget::SingleChoice {
@@ -208,9 +209,9 @@ fn widget(page: &PluginPage, w: &PluginWidget, model: &Model, set: &SetState<Mod
             let k = key(&page.id, id);
             let current = model.answers.get(&k).cloned().unwrap_or_default();
             let picked: Vec<&str> = current.split(',').filter(|s| !s.is_empty()).collect();
-            let mut rows: Vec<Element> = Vec::with_capacity(options.len() + 1);
+            let mut rows: Vec<View> = Vec::with_capacity(options.len() + 1);
             if !label.is_empty() {
-                rows.push(text_block(label.clone()).into());
+                rows.push(label.clone().into());
             }
             for opt in options {
                 let checked = picked.iter().any(|p| *p == opt.value);
@@ -220,7 +221,7 @@ fn widget(page: &PluginPage, w: &PluginWidget, model: &Model, set: &SetState<Mod
                 let current = current.clone();
                 let this = opt.value.clone();
                 let write = answer_setter(model, set, k.clone());
-                rows.push(Element::from(
+                rows.push(
                     CheckBox::new()
                         .is_checked(checked)
                         .on_is_checked_changed(move |on: bool| {
@@ -241,45 +242,39 @@ fn widget(page: &PluginPage, w: &PluginWidget, model: &Model, set: &SetState<Mod
                             write(ordered.join(","));
                         })
                         .content(opt.label.clone()),
-                ));
+                );
             }
-            vstack(rows).spacing(6.0).into()
+            StackPanel::new()
+                .spacing(6.0)
+                .children((View::keyed_fragment(rows.into_iter().enumerate()),))
         }
 
         PluginWidget::Progress { marquee } => {
             if *marquee {
-                Element::from(
-                    ProgressBar::new()
-                        .is_indeterminate(true)
-                        .horizontal_alignment(HorizontalAlignment::Stretch),
-                )
+                ProgressBar::new()
+                    .is_indeterminate(true)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .into()
             } else {
-                Element::from(
-                    ProgressBar::new()
-                        .value(model.plugin_progress as f64)
-                        .minimum(0.0)
-                        .maximum(100.0)
-                        .horizontal_alignment(HorizontalAlignment::Stretch),
-                )
+                ProgressBar::new()
+                    .value(model.plugin_progress as f64)
+                    .minimum(0.0)
+                    .maximum(100.0)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .into()
             }
         }
     }
 }
 
-fn labeled(label: &str, control: impl Into<View>) -> Element {
+fn labeled(label: &str, control: impl Into<View>) -> View {
     if label.is_empty() {
-        Element::from(control)
+        control.into()
     } else {
-        vstack((text_block(label.to_string()), control.into()))
-            .spacing(4.0)
-            .into()
+        StackPanel::new().spacing(4.0).children((label, control))
     }
 }
 
 pub(super) fn required_warning() -> String {
     tr().get("install.field_required")
-}
-
-pub(super) const fn row_gap() -> f64 {
-    ROW_GAP
 }

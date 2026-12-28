@@ -3,10 +3,10 @@
 
 //! Compact auto-update UI built on Reactor's component API.
 
-use super::model::{AsyncValue, Progress, Signal, tr, with_payload};
+use super::icon::{StagedIcon, stage_own_icon};
+use super::model::{AsyncValue, Progress, Signal};
 use crate::extract::InstallCtx;
-use crate::payload::LoadedPayload;
-use std::path::PathBuf;
+use crate::ui::{config, payload, tr};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -17,26 +17,6 @@ pub(super) const WIN_H: f64 = 140.0;
 const PAD: f64 = 20.0;
 const ICON_SZ: f64 = 48.0;
 const LINGER: Duration = Duration::from_millis(900);
-
-thread_local! {
-    static PENDING: std::cell::RefCell<Option<Job>> = const { std::cell::RefCell::new(None) };
-}
-
-struct Job {
-    loaded: LoadedPayload,
-    install_dir: PathBuf,
-    launch: bool,
-}
-
-pub(super) fn set_job(loaded: LoadedPayload, install_dir: PathBuf, launch: bool) {
-    PENDING.with(|p| {
-        *p.borrow_mut() = Some(Job {
-            loaded,
-            install_dir,
-            launch,
-        })
-    });
-}
 
 pub(super) enum Message {
     Poll,
@@ -49,6 +29,7 @@ pub(super) struct Minimal {
     signal: Signal,
     signal_sink: AsyncValue<Signal>,
     error: String,
+    icon: Option<StagedIcon>,
 }
 
 impl Minimal {
@@ -61,14 +42,15 @@ impl Minimal {
 }
 
 impl Component for Minimal {
-    type Input = ();
+    /// Whether to install; a preview only draws.
+    type Input = bool;
     type Message = Message;
 
-    fn create(_input: &(), context: &ComponentContext<Self>) -> Self {
+    fn create(install: &bool, context: &ComponentContext<Self>) -> Self {
         let progress_sink = AsyncValue::default();
         let signal_sink = AsyncValue::default();
-        if let Some(job) = PENDING.with(|p| p.borrow_mut().take()) {
-            spawn(job, progress_sink.clone(), signal_sink.clone());
+        if *install {
+            spawn(progress_sink.clone(), signal_sink.clone());
         }
         Self::poll(context, Duration::from_millis(50));
         Self {
@@ -77,6 +59,7 @@ impl Component for Minimal {
             signal: Signal::None,
             signal_sink,
             error: String::new(),
+            icon: stage_own_icon(),
         }
     }
 
@@ -111,13 +94,15 @@ impl Component for Minimal {
         }
     }
 
-    fn view(&self, _input: &(), context: &mut ViewContext<Self>) -> View {
+    fn view(&self, _input: &bool, context: &mut ViewContext<Self>) -> View {
         let t = tr();
-        let (product, version) = with_payload(|p| (p.product.clone(), p.to_version.clone()));
         let title = t.get("install.minimal_title");
         let sub = t.fmt(
             "install.minimal_sub",
-            &[("product", &product), ("version", &version)],
+            &[
+                ("product", &payload().product),
+                ("version", &payload().to_version),
+            ],
         );
         context.window_title(title.clone());
         context.window_visuals(
@@ -164,7 +149,7 @@ impl Component for Minimal {
             .column_spacing(20.0)
             .margin(PAD)
             .children((
-                icon_cell().grid_column(0),
+                icon_cell(self.icon.as_ref()).grid_column(0),
                 StackPanel::new()
                     .spacing(6.0)
                     .vertical_alignment(VerticalAlignment::Center)
@@ -186,24 +171,20 @@ impl Component for Minimal {
     }
 }
 
-fn icon_cell() -> Image {
+fn icon_cell(icon: Option<&StagedIcon>) -> Image {
     let image = Image::new()
         .stretch(Stretch::Uniform)
         .width(ICON_SZ)
         .height(ICON_SZ)
         .vertical_alignment(VerticalAlignment::Center);
-    super::staged_icon_uri()
-        .and_then(|uri| image.clone().source(uri).ok())
+    icon.and_then(|icon| image.clone().source(icon.uri()).ok())
         .unwrap_or(image)
 }
 
-fn spawn(job: Job, progress: AsyncValue<Progress>, signal: AsyncValue<Signal>) {
+fn spawn(progress: AsyncValue<Progress>, signal: AsyncValue<Signal>) {
     std::thread::spawn(move || {
-        let Job {
-            mut loaded,
-            install_dir,
-            launch,
-        } = job;
+        let mut loaded = config().loaded.clone();
+        let install_dir = config().default_path.clone();
         let requires_admin = common::paths::is_machine_location(&install_dir);
         let plugin_inputs = match crate::ui::headless_plugin_inputs(&loaded, &install_dir) {
             Ok(i) => i,
@@ -243,7 +224,9 @@ fn spawn(job: Job, progress: AsyncValue<Progress>, signal: AsyncValue<Signal>) {
             signal.call(Signal::Error(format!("{e:#}")));
             return;
         }
-        if launch && let Some(exe) = loaded.payload.manifest.exe.as_deref() {
+        if config().launch
+            && let Some(exe) = loaded.payload.manifest.exe.as_deref()
+        {
             let _ = crate::install::launch_product(&install_dir, Some(exe));
         }
         signal.call(Signal::Done);
